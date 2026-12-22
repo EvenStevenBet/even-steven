@@ -240,32 +240,27 @@ export async function closeMarketBetting(
 }
 
 /** Dry-run rehearsal: proves the call would succeed without broadcasting. */
-export async function simulateDeploy(gameId: string): Promise<void> {
+export async function simulateDeploy(gameId: string, oracleZ: bigint): Promise<void> {
   verifyProductionWallet();
   await publicClient.simulateContract({
     address: config.factoryAddress,
     abi: factoryAbi,
     functionName: 'createMarket',
-    args: [gameId, 0n, LAUNCH_SEED],
+    args: [gameId, oracleZ, LAUNCH_SEED],
     account: botAddress,
   });
 }
 
 /**
- * Deploys a market with a fixed neutral opening line.
- *
- * oracleZ is ALWAYS 0. This is deliberate protocol design — currentZ moves as
- * bets arrive and each bettor locks the line at their own bet time, so an
- * opening line carries little weight. Early-mover advantage is the intended
- * cold-start liquidity incentive. Never add odds-fetching here.
+ * Deploys a market at the opening line from the approved CSV row (see parseOpenLine in eligibility.ts).
+ * The line is typed by a person and reviewed with the approval; never add odds-fetching here.
  */
 export async function deployMarket(
-  gameId: string
+  gameId: string,
+  oracleZ: bigint
 ): Promise<{ marketAddress: Address; txHash: `0x${string}` }> {
   // Re-checked here so the guarantee is attached to the dangerous call itself.
   verifyProductionWallet();
-
-  const oracleZ = 0n;
 
   // Catches reverts (duplicate gameId, insufficient USDC or allowance) before
   // spending gas. Note: does NOT catch insufficient ETH for gas.

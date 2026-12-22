@@ -166,12 +166,12 @@ async function main(): Promise<void> {
     remainingCapacity: Math.max(0, capacity),
   });
 
-  const candidates: typeof rows = [];
+  const candidates: { row: (typeof rows)[number]; oracleZ: bigint }[] = [];
 
   for (const row of rows) {
     const decision = evaluate(row, now);
     if (decision.deploy) {
-      candidates.push(row);
+      candidates.push({ row, oracleZ: decision.oracleZ });
     } else if (decision.notable) {
       // Surfaced because it's probably something you'd want to fix.
       log({ event: 'row_skipped', gameId: row.gameId, row: row.rowNumber, reason: decision.reason });
@@ -180,21 +180,21 @@ async function main(): Promise<void> {
 
   // Soonest betting window first.
   candidates.sort((a, b) => {
-    const da = parseStrictDate(a.bettingOpensAt)!.getTime();
-    const db = parseStrictDate(b.bettingOpensAt)!.getTime();
+    const da = parseStrictDate(a.row.bettingOpensAt)!.getTime();
+    const db = parseStrictDate(b.row.bettingOpensAt)!.getTime();
     return da - db;
   });
 
   log({
     event: 'approved_and_due',
     count: candidates.length,
-    gameIds: candidates.map((r) => r.gameId),
+    gameIds: candidates.map((c) => c.row.gameId),
   });
 
   let deployed = 0;
   let dispatchFailed = false;
 
-  for (const row of candidates) {
+  for (const { row, oracleZ } of candidates) {
     if (openCount >= config.maxOpenMarkets) {
       log({
         event: 'capped_skip',
@@ -221,12 +221,12 @@ async function main(): Promise<void> {
 
       // ── CONTROL 2: dry run ───────────────────────────────────────────
       if (config.dryRun) {
-        await simulateDeploy(row.gameId);
+        await simulateDeploy(row.gameId, oracleZ);
         log({
           event: 'would_deploy',
           gameId: row.gameId,
           row: row.rowNumber,
-          oracleZ: 0,
+          oracleZ: oracleZ.toString(),
           detail: 'DRY_RUN — simulation succeeded, nothing was broadcast.',
         });
         openCount += 1; // model the effect so the cap is exercised realistically
@@ -234,8 +234,8 @@ async function main(): Promise<void> {
         continue;
       }
 
-      log({ event: 'deploying', gameId: row.gameId, row: row.rowNumber, oracleZ: 0 });
-      const { marketAddress, txHash } = await deployMarket(row.gameId);
+      log({ event: 'deploying', gameId: row.gameId, row: row.rowNumber, oracleZ: oracleZ.toString() });
+      const { marketAddress, txHash } = await deployMarket(row.gameId, oracleZ);
 
       // Chain state is authoritative and already committed; log the success
       // before the sheet write so a failure there can't hide the deployment.
