@@ -49,9 +49,11 @@ Controls stack. Live deployment requires `BOT_ENABLED=true` **and**
 - **Wallet identity is enforced twice** — at startup and again inside
   `deployMarket()`. Whoever calls `createMarket()` becomes that market's
   permanent fee owner, so a mismatched key aborts before any chain write.
-- **`oracleZ` is always 0.** Deliberate protocol design (cold-start liquidity
-  incentive), not a placeholder. There is no odds-fetching code anywhere here,
-  and none should be added.
+- **The opening line comes from column H (`openLine`).** A person types it with
+  the approval, in 4-decimal fixed point from the home side: `30000` = home
+  favored by 3, `-35000` = away favored by 3.5, `0` = pick'em. An approved row
+  with a blank or malformed line is skipped, never opened at pick'em by default.
+  There is no odds-fetching code here, and none should be added.
 - **Never opens a market on a game that already started**, even if the row is
   approved and stale.
 - **Timestamps must be strict ISO-8601 with a timezone.** `2026-08-20T23:00:00Z`

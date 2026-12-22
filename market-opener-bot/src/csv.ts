@@ -10,7 +10,7 @@ export interface SheetRow {
   gameDate: string;
   status: string;
   marketAddress: string;
-  openLine_UNUSED: string; // intentionally never read — every market opens at 0
+  openLine: string; // the opening line (oracleZ), 4-decimal fixed point; see parseOpenLine
   bettingOpensAt: string;
   notes: string;
   approved: string; // CONTROL 4 — column K
@@ -82,7 +82,7 @@ function parseRow(line: string, rowNumber: number): SheetRow {
     gameDate: (cols[4] ?? '').trim(),
     status: (cols[5] ?? '').trim(),
     marketAddress: (cols[6] ?? '').trim(),
-    openLine_UNUSED: (cols[7] ?? '').trim(),
+    openLine: (cols[7] ?? '').trim(),
     bettingOpensAt: (cols[8] ?? '').trim(),
     notes: (cols[9] ?? '').trim(),
     approved: (cols[10] ?? '').trim(),

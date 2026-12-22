@@ -16,8 +16,21 @@ export function parseStrictDate(value: string): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+// The opening line is typed by a person into column H (openLine), in the contract's 4-decimal fixed point, from the
+// home team's side: 30000 = home favored by 3, -35000 = away favored by 3.5, 0 = pick'em. The bot never fetches odds.
+const MAX_OPEN_LINE = 300_000n; // 30 points: a typo guard, well inside the contract's own limits
+const HALF_POINT = 5_000n;
+
+/** null for anything that is not a whole or half point within range. "3" and "-3.5" are rejected, never guessed at. */
+export function parseOpenLine(value: string): bigint | null {
+  if (!/^[+-]?\d+$/.test(value)) return null;
+  const z = BigInt(value);
+  if (z % HALF_POINT !== 0n || z > MAX_OPEN_LINE || z < -MAX_OPEN_LINE) return null;
+  return z;
+}
+
 export type Decision =
-  | { deploy: true }
+  | { deploy: true; oracleZ: bigint }
   | { deploy: false; reason: string; notable: boolean };
 
 const KNOWN_STATUSES = new Set([
@@ -90,5 +103,11 @@ export function evaluate(row: SheetRow, now: Date): Decision {
     return { deploy: false, reason: 'betting_window_not_open_yet', notable: false };
   }
 
-  return { deploy: true };
+  // An approved, due row with no line is NOT opened at pick'em by default: the line is deliberate.
+  const oracleZ = parseOpenLine(row.openLine);
+  if (oracleZ === null) {
+    return { deploy: false, reason: `missing_or_invalid_openLine:${row.openLine}`, notable: true };
+  }
+
+  return { deploy: true, oracleZ };
 }
