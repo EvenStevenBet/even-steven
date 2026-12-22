@@ -1,14 +1,16 @@
 name: X lead search
 # Read-only X recent search (GET /2/tweets/search/recent, app-only Bearer Token) → one tab per day in the Google Sheet
-# "ES - X Search". Queries come from the reviewed file data/x-search-queries.json.
+# "ES - X Search", one row per new handle in "ES - X Candidates". Queries come from that sheet's "Queries" tab (checked
+# on every run); caps come from the reviewed file data/x-search-queries.json.
 # Nothing live happens until Jeff says so:
 #   - a scheduled run is live only if the repository variable X_SEARCH_ENABLED is exactly "true"; otherwise it is a dry run
 #   - a manual run is a dry run (fixture, no X call, no Google call) unless dry_run is unticked
-#   - a manual live run is limited to max_queries / max_posts_per_query (default 1 query, 10 posts: the first live run)
-# GitHub's cron can fire late or not at all; this is a daily backstop, not a precise clock.
+#   - a manual live run is limited to max_queries / max_posts_per_query / run_cap_usd (default 3, 10, $0.50)
+# GitHub's cron fires late or not at all, so it ticks often and the script decides whether a search is due:
+# every 3 hours for the first 4 days, then once a day. A tick that is not due only deletes expired post text.
 on:
   schedule:
-    - cron: '30 13 * * *'
+    - cron: '7,27,47 * * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -18,11 +20,15 @@ on:
       max_queries:
         description: 'Run at most this many queries (manual runs only)'
         type: string
-        default: '1'
+        default: '3'
       max_posts_per_query:
         description: 'Posts per query, 10-100 (manual runs only)'
         type: string
         default: '10'
+      run_cap_usd:
+        description: 'Spend at most this much in one manual run'
+        type: string
+        default: '0.50'
 
 concurrency:
   group: x-search
@@ -46,8 +52,7 @@ jobs:
           X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           X_SEARCH_SHEET_ID: ${{ vars.X_SEARCH_SHEET_ID }}
-          # Caps are Jeff's to set; unset falls back to the values in data/x-search-queries.json.
-          X_SEARCH_DAILY_CAP_USD: ${{ vars.X_SEARCH_DAILY_CAP_USD }}
-          X_SEARCH_MONTHLY_CAP_USD: ${{ vars.X_SEARCH_MONTHLY_CAP_USD }}
+          X_CANDIDATES_SHEET_ID: ${{ vars.X_CANDIDATES_SHEET_ID }}
           X_SEARCH_MAX_QUERIES: ${{ github.event_name == 'workflow_dispatch' && inputs.max_queries || '' }}
           X_SEARCH_MAX_POSTS_PER_QUERY: ${{ github.event_name == 'workflow_dispatch' && inputs.max_posts_per_query || '' }}
+          X_SEARCH_RUN_CAP_USD: ${{ github.event_name == 'workflow_dispatch' && inputs.run_cap_usd || '' }}

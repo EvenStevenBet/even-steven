@@ -1,4 +1,5 @@
-// Daily X lead search → Google Sheet "ES - X Search". READ-ONLY on X (see x-search-client.mjs).
+// X lead search → Google Sheets "ES - X Search" (post text, about a day) and "ES - X Candidates" (one row per handle,
+// no post text). READ-ONLY on X (see x-search-client.mjs).
 //
 // Post text is DATA. It is written to the sheet as plain text and nothing else: never sent to a model, agent or
 // tool, never followed as an instruction, no link in it is opened. This file imports no model SDK and no process runner.
@@ -7,24 +8,32 @@
 //   X_BEARER_TOKEN                app-only Bearer Token (secret). Live runs only.
 //   GOOGLE_SERVICE_ACCOUNT_JSON   service account key file contents (secret). Live runs only.
 //   X_SEARCH_SHEET_ID             id of the "ES - X Search" spreadsheet (repository variable). Live runs only.
+//   X_CANDIDATES_SHEET_ID         id of the "ES - X Candidates" spreadsheet (repository variable). Live runs only.
+//   GITHUB_EVENT_NAME             "schedule" turns on the phase plan and the pacing gate (set by GitHub).
+//   X_SEARCH_RUN_CAP_USD          extra ceiling for one run (the first live run).
 //   DRY_RUN=true                  run against scripts/fixtures/x-search-fixture.json: no X call, no Google call.
-//   X_SEARCH_DAILY_CAP_USD / X_SEARCH_MONTHLY_CAP_USD   override the caps in the config file
+//   X_SEARCH_DAILY_CAP_USD / X_SEARCH_MONTHLY_CAP_USD   can only tighten the caps in the config file
 //   X_SEARCH_MAX_QUERIES / X_SEARCH_MAX_POSTS_PER_QUERY  tighten a run (used for the first live run)
 //   X_SEARCH_DATE                 override today's UTC date (YYYY-MM-DD)
 //
 // Cost: $0.005 per post read, $0.010 per user read (docs.x.com pricing). Each request is sized so that, even if every
-// post brought a distinct user, the request cannot take the day or month past its cap. Spend is read from the "_runs" tab.
+// post brought a distinct user, the request cannot take the day or month past its cap. Actual spend is the drop in the
+// X credit balance; the caps count the higher of that and the computed (deduplicated) price, read back from "_runs".
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { xSearch } from './x-search-client.mjs'
+import { xCredits, xSearch } from './x-search-client.mjs'
 
 export const COLUMNS = ['handle', 'post link', 'post text', 'date', 'query']
-export const RUNS_COLUMNS = ['run at (UTC)', 'date', 'mode', 'queries run', 'post reads', 'user reads', 'est. USD', 'day total USD', 'month-to-date USD', 'stopped because']
+export const RUNS_COLUMNS = ['run at (UTC)', 'date', 'mode', 'queries run', 'post reads', 'user reads', 'est. USD', 'day total USD', 'month-to-date USD', 'stopped because', 'actual USD', 'new handles', 'yield by query', 'error']
 export const STATE_TAB = '_state'
 export const RUNS_TAB = '_runs'
+export const CANDIDATE_COLUMNS = ['handle', 'user id', 'post link', 'matched query', 'group', 'date first seen', 'times seen', 'scout status']
+export const QUERY_COLUMNS = ['query', 'group', 'active']
+export const CANDIDATES_TAB = 'Candidates'
+export const QUERIES_TAB = 'Queries'
 export const MICRO = 1_000_000
 export const PRICE_POST_MICRO = 5_000   // $0.005
 export const PRICE_USER_MICRO = 10_000  // $0.010
@@ -32,44 +41,82 @@ const SEEN_DAYS = 8 // X recent search reaches back 7 days; older ids can never 
 const MAX_QUERIES = 25
 const MAX_QUERY_LEN = 400   // the config text; the composed query must also fit X's 512-char limit
 const MAX_COMPOSED_LEN = 512
-const KNOWN_KEYS = new Set(['queries', 'excludeRetweets', 'lang', 'maxPostsPerQuery', 'dailyCapUsd', 'monthlyCapUsd'])
+const KNOWN_KEYS = new Set(['seedQueries', 'excludeRetweets', 'excludeReplies', 'lang', 'maxPostsPerQuery', 'dailyCapUsd', 'earlyDailyCapUsd', 'earlyDays', 'earlyIntervalMinutes', 'monthlyCapUsd'])
 
-// ── Config ───────────────────────────────────────────────────────────────────
+// ── Config and query checks ──────────────────────────────────────────────────
+
+const ALLOWED_OPERATORS = new Set(['-is:retweet', '-is:reply', '-has:links', 'lang:en'])
+
+/**
+ * Pure. Why a query may not be sent, or null if it may. Plain search words only: the character list alone rules out
+ * URLs (no . or /), @mentions, and shell or slash commands. A person's plain name cannot be detected.
+ */
+export function queryProblem(q) {
+  if (typeof q !== 'string') return 'not text'
+  const t = q.trim()
+  if (t.length < 3 || t.length > MAX_QUERY_LEN) return 'length'
+  if (!/^[A-Za-z0-9 '"():-]+$/.test(t)) return 'a character outside letters, digits, spaces, quotes, parentheses, colon and hyphen (URLs, @mentions and commands are not allowed)'
+  if (/\b(https?|www)\b/i.test(t)) return 'a URL'
+  if (/0x[0-9a-f]{4,}/i.test(t) || /(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{26,}/.test(t)) return 'looks like a wallet address'
+  if ((t.match(/"/g) ?? []).length % 2) return 'unbalanced quote'
+  let depth = 0
+  for (const c of t) { if (c === '(') depth++; else if (c === ')' && --depth < 0) break }
+  if (depth !== 0) return 'unbalanced parenthesis'
+  for (const token of t.split(/[\s()"]+/).filter(Boolean)) {
+    if ((token.includes(':') || token.startsWith('-')) && !ALLOWED_OPERATORS.has(token)) return 'an operator that is not on the allowed list'
+  }
+  if (!/[A-Za-z]{2}/.test(t)) return 'no words'
+  return null
+}
+
+/** Pure. Queries tab rows → { queries: [{query, group}], ignored: [{row, reason}] }. Active rows only, at most 25. */
+export function selectQueries(rows, cfg) {
+  const queries = [], ignored = [], seen = new Set()
+  rows.forEach(([query, group, active], i) => {
+    const row = i + 2
+    if (!/^(y|yes|true|1|active)$/i.test(String(active ?? '').trim())) return
+    const reason = queryProblem(query)
+      ?? (buildQuery(String(query), cfg).length > MAX_COMPOSED_LEN ? 'too long once operators are added' : null)
+      ?? (seen.has(String(query).trim()) ? 'duplicate' : null)
+      ?? (queries.length >= MAX_QUERIES ? `more than ${MAX_QUERIES} active queries` : null)
+    if (reason) return ignored.push({ row, reason })
+    seen.add(String(query).trim())
+    queries.push({ query: String(query).trim(), group: String(group ?? '').trim().slice(0, 60) })
+  })
+  return { queries, ignored }
+}
 
 /** Pure. Throws on anything unexpected, so a bad edit to the reviewed config fails the run before any X request. */
 export function validateConfig(cfg) {
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) throw new Error('config must be an object')
   for (const k of Object.keys(cfg)) if (!KNOWN_KEYS.has(k)) throw new Error(`config: unknown key "${k}"`)
-  if (!Array.isArray(cfg.queries) || cfg.queries.length === 0) throw new Error('config: queries must be a non-empty array')
-  if (cfg.queries.length > MAX_QUERIES) throw new Error(`config: at most ${MAX_QUERIES} queries (got ${cfg.queries.length})`)
-  const seen = new Set()
-  for (const q of cfg.queries) {
-    if (typeof q !== 'string' || q.trim() === '') throw new Error('config: every query must be a non-empty string')
-    if (q.length > MAX_QUERY_LEN) throw new Error(`config: a query is ${q.length} chars (max ${MAX_QUERY_LEN})`)
-    if (/[\u0000-\u001F\u007F]/.test(q)) throw new Error('config: a query contains a control character')
-    if (seen.has(q)) throw new Error('config: duplicate query')
-    seen.add(q)
-    if (buildQuery(q, cfg).length > MAX_COMPOSED_LEN) throw new Error(`config: a query is over ${MAX_COMPOSED_LEN} chars once operators are added`)
+  if (!Array.isArray(cfg.seedQueries) || cfg.seedQueries.length === 0) throw new Error('config: seedQueries must be a non-empty array')
+  if (cfg.seedQueries.length > MAX_QUERIES) throw new Error(`config: at most ${MAX_QUERIES} queries (got ${cfg.seedQueries.length})`)
+  for (const s of cfg.seedQueries) {
+    const why = queryProblem(s?.query)
+    if (why) throw new Error(`config: seed query refused: ${why}`)
   }
-  if (cfg.excludeRetweets !== undefined && typeof cfg.excludeRetweets !== 'boolean') throw new Error('config: excludeRetweets must be true or false')
   if (cfg.lang !== undefined && !/^[a-z]{2,3}$/.test(cfg.lang)) throw new Error('config: lang must be a 2-3 letter code')
   const mp = cfg.maxPostsPerQuery ?? 50
   if (!Number.isInteger(mp) || mp < 10 || mp > 100) throw new Error('config: maxPostsPerQuery must be an integer 10-100 (X minimum is 10)')
-  for (const k of ['dailyCapUsd', 'monthlyCapUsd']) {
-    if (!(typeof cfg[k] === 'number' && cfg[k] > 0 && cfg[k] <= 1000)) throw new Error(`config: ${k} must be a number above 0`)
+  const out = { earlyDays: 4, earlyIntervalMinutes: 180, ...cfg, excludeRetweets: cfg.excludeRetweets ?? true, excludeReplies: cfg.excludeReplies ?? true, maxPostsPerQuery: mp }
+  out.earlyDailyCapUsd ??= out.dailyCapUsd
+  for (const k of ['dailyCapUsd', 'earlyDailyCapUsd', 'monthlyCapUsd']) {
+    if (!(typeof out[k] === 'number' && out[k] > 0 && out[k] <= 70)) throw new Error(`config: ${k} must be a number above 0 and at most 70, the X-side limit`)
   }
-  return { ...cfg, excludeRetweets: cfg.excludeRetweets ?? true, maxPostsPerQuery: mp }
+  return out
 }
 
 /** Pure. The query string sent to X: the reviewed text, grouped, with retweets excluded unless the config opts out. */
 export function buildQuery(q, cfg) {
   let out = `(${q.trim()})`
   if (cfg.excludeRetweets !== false && !/-is:retweet/.test(q)) out += ' -is:retweet'
+  if (cfg.excludeReplies !== false && !/-is:reply/.test(q)) out += ' -is:reply'
   if (cfg.lang && !/\blang:/.test(q)) out += ` lang:${cfg.lang}`
   return out
 }
 
-/** Pure. Env overrides on top of the config. Anything non-numeric is an error, never silently ignored. */
+/** Pure. Env values can only tighten the config. Anything non-numeric is an error, never silently ignored. */
 export function applyEnv(cfg, env) {
   const num = (name, min, max) => {
     const raw = env[name]
@@ -78,12 +125,15 @@ export function applyEnv(cfg, env) {
     if (!Number.isFinite(n) || n < min || n > max) throw new Error(`${name} must be a number between ${min} and ${max}`)
     return n
   }
+  const tighten = (name, value) => Math.min(value, num(name, 0.01, 1000) ?? value)
   const out = { ...cfg }
-  out.dailyCapUsd = num('X_SEARCH_DAILY_CAP_USD', 0.01, 1000) ?? cfg.dailyCapUsd
-  out.monthlyCapUsd = num('X_SEARCH_MONTHLY_CAP_USD', 0.01, 1000) ?? cfg.monthlyCapUsd
+  out.dailyCapUsd = tighten('X_SEARCH_DAILY_CAP_USD', cfg.dailyCapUsd)
+  out.earlyDailyCapUsd = tighten('X_SEARCH_DAILY_CAP_USD', cfg.earlyDailyCapUsd)
+  out.monthlyCapUsd = tighten('X_SEARCH_MONTHLY_CAP_USD', cfg.monthlyCapUsd)
+  out.runCapUsd = num('X_SEARCH_RUN_CAP_USD', 0.01, 70)
   out.maxPostsPerQuery = num('X_SEARCH_MAX_POSTS_PER_QUERY', 10, 100) ?? cfg.maxPostsPerQuery
   const mq = num('X_SEARCH_MAX_QUERIES', 1, MAX_QUERIES)
-  if (mq !== undefined) out.queries = cfg.queries.slice(0, Math.floor(mq))
+  if (mq !== undefined) out.maxQueries = Math.floor(mq)
   return out
 }
 
@@ -99,7 +149,7 @@ export function cell(value) {
 /** Pure. X search response → { rows, newestId, posts, users }. Skips ids already seen; adds new ids to `seen`. */
 export function processResponse(query, body, seen, { excludeRetweets = true } = {}) {
   const users = new Map((body.includes?.users ?? []).map(u => [u.id, u]))
-  const rows = []
+  const rows = [], found = []
   for (const t of body.data ?? []) {
     if (!/^\d{1,20}$/.test(String(t.id))) continue
     if (excludeRetweets && (t.referenced_tweets ?? []).some(r => r.type === 'retweeted')) continue
@@ -110,8 +160,10 @@ export function processResponse(query, body, seen, { excludeRetweets = true } = 
     // The link is built from the numeric id and a validated handle, never copied from post text.
     const link = handle ? `https://x.com/${handle}/status/${t.id}` : `https://x.com/i/status/${t.id}`
     rows.push([cell(handle), link, cell(t.text), cell(t.created_at ?? ''), cell(query)])
+    // A candidate carries no post text.
+    if (handle) found.push({ handle, userId: /^[A-Za-z0-9]{1,25}$/.test(String(t.author_id)) ? String(t.author_id) : '', link })
   }
-  return { rows, newestId: body.meta?.newest_id ? String(body.meta.newest_id) : null, posts: (body.data ?? []).length, users: (body.includes?.users ?? []).length }
+  return { rows, found, newestId: body.meta?.newest_id ? String(body.meta.newest_id) : null, posts: (body.data ?? []).length, users: (body.includes?.users ?? []).length }
 }
 
 const maxId = (a, b) => (a && b ? (BigInt(a) >= BigInt(b) ? a : b) : (a ?? b))
@@ -133,78 +185,140 @@ export function planRequest({ perQuery, dailyLeftMicro, monthLeftMicro }) {
 
 export const estimateMicro = (posts, users) => posts * PRICE_POST_MICRO + users * PRICE_USER_MICRO
 
-// ── The run (store and search are injected: tests and dry-run use no network) ──
+// ── The run (stores, search and credits are injected: tests and dry-run use no network) ──
 
 /**
- * store: { loadState() → {since:Map, seen:Map}, loadSpend(date) → {dayMicro, monthMicro},
- *          appendRows(date, rows), saveState({since, seen, tabs}), appendRun(row) }
+ * store: { loadState() → {since, seen, tabs, users, meta}, loadSpend(date) → {dayMicro, monthMicro},
+ *          appendRows(date, rows), saveState(state), appendRun(row), deleteTabs(titles) }
+ * cands: { loadQueryRows() → [[query, group, active]], upsert(found, date) → {added, updated} }
  * search: async ({query, maxResults, sinceId}) → X response body
+ * credits: async () → X credit balance in USD
  */
-export async function runJob({ cfg, search, store, date, mode, now = () => new Date() }) {
-  const { since, seen: seenDays, tabs: tabRecords } = await store.loadState()
-  const { dayMicro: dayStart, monthMicro: monthStart } = await store.loadSpend(date)
-  const dailyCap = toMicro(cfg.dailyCapUsd), monthlyCap = toMicro(cfg.monthlyCapUsd)
-  const seen = new Set(seenDays.keys())
-  const newSince = new Map(since)
-  const rows = []
-  let posts = 0, users = 0, queriesRun = 0, stop = 'done', error = null
-
-  for (const q of cfg.queries) {
-    const full = buildQuery(q, cfg)
-    const key = crypto.createHash('sha1').update(full).digest('hex').slice(0, 12)
-    const spent = estimateMicro(posts, users)
-    const n = planRequest({ perQuery: cfg.maxPostsPerQuery, dailyLeftMicro: dailyCap - dayStart - spent, monthLeftMicro: monthlyCap - monthStart - spent })
-    if (n === 0) { stop = (dailyCap - dayStart - spent) <= (monthlyCap - monthStart - spent) ? 'daily cap' : 'monthly cap'; break }
-    let body
-    try { body = await search({ query: full, maxResults: n, sinceId: since.get(key) }) } catch (err) { error = err; stop = 'error'; break }
-    queriesRun++
-    const r = processResponse(q, body, seen, cfg)
-    rows.push(...r.rows)
-    posts += r.posts; users += r.users
-    // Over-run guard: X returned more than we asked for, or priced above plan. Record it and stop.
-    if (r.posts > n) { stop = 'X returned more posts than requested'; error = new Error(stop); break }
-    const nid = maxId(since.get(key), r.newestId)
-    if (nid) newSince.set(key, nid)
-  }
-
-  const runMicro = estimateMicro(posts, users)
+export async function runJob({ cfg, search, credits, store, cands, date, mode, trigger = 'manual', now = () => new Date() }) {
+  const state = await store.loadState()
+  const { since, seen: seenDays } = state
+  const tabs = new Map(state.tabs), meta = new Map(state.meta ?? []), users = new Map(state.users ?? [])
+  const nowMs = now().getTime()
   const today = date
-  let written = false
+  const cutoff = new Date(Date.parse(`${today}T00:00:00Z`) - SEEN_DAYS * 86400_000).toISOString().slice(0, 10)
+  const keptSeen = new Map([...seenDays].filter(([, d]) => d >= cutoff))
+  const newSince = new Map(since)
+  const snapshot = () => ({ since: newSince, seen: keptSeen, tabs, users: new Map([...users].filter(([, d]) => d === today)), meta })
   const retention = { deleted: [], wouldDelete: [] }
-  try {
-    if (rows.length > 0) await store.appendRows(date, rows)
-    written = true
-    // since_id and the seen list advance only after the rows are safely in the sheet.
-    const keep = new Map()
-    const cutoff = new Date(Date.parse(`${today}T00:00:00Z`) - SEEN_DAYS * 86400_000).toISOString().slice(0, 10)
-    for (const [id, d] of seenDays) if (d >= cutoff) keep.set(id, d)
-    for (const id of seen) if (!keep.has(id)) keep.set(id, today)
-    // Tabs this job created, with the time of their first write: retention only ever deletes these.
-    const tabs = new Map(tabRecords)
-    if (rows.length > 0 && !tabs.has(date)) tabs.set(date, now().toISOString())
-    await store.saveState({ since: newSince, seen: keep, tabs })
-    // Retention (X Developer Policy: stored post content must stay current). Only after a good write.
-    const expired = expiredTabs(tabs, now().getTime())
-    if (expired.length > 0) {
-      if (mode === 'live') {
-        await store.deleteTabs(expired)
-        for (const t of expired) tabs.delete(t)
-        await store.saveState({ since: newSince, seen: keep, tabs }) // drop the records only once the tabs are gone
-        retention.deleted = expired
-      } else retention.wouldDelete = expired
-    }
-  } catch (err) { error = error ?? err; stop = 'error' }
-  finally {
-    // Always record what this run cost, even when it failed: that record is what the caps are enforced from.
-    const dayTotal = dayStart + runMicro, monthTotal = monthStart + runMicro
-    const summary = { event: 'run', mode, date, queriesRun, queriesConfigured: cfg.queries.length, postReads: posts, userReads: users,
-      newRows: rows.length, rowsWritten: written ? rows.length : 0, estUsd: usd(runMicro), dayTotalUsd: usd(dayTotal), monthToDateUsd: usd(monthTotal),
-      dailyCapUsd: cfg.dailyCapUsd, monthlyCapUsd: cfg.monthlyCapUsd, stoppedBecause: stop, tabsDeleted: retention.deleted, tabsWouldDelete: retention.wouldDelete, error: error?.message ?? null }
-    try { await store.appendRun([now().toISOString(), date, mode, queriesRun, posts, users, usd(runMicro), usd(dayTotal), usd(monthTotal), stop]) }
-    catch (e) { summary.runsTabError = e.message }
-    console.log(JSON.stringify(summary))
+  const log = o => console.log(JSON.stringify(o))
+
+  // Retention first, on every tick, whatever happens to the search (X Developer Policy: post text must not linger).
+  const expired = expiredTabs(tabs, nowMs)
+  if (expired.length > 0) {
+    if (mode === 'live') {
+      await store.deleteTabs(expired)
+      for (const t of expired) tabs.delete(t)
+      await store.saveState(snapshot()) // drop the records only once the tabs are gone
+      retention.deleted = expired
+    } else retention.wouldDelete = expired
   }
-  return { rows, posts, users, runMicro, stop, error }
+
+  // Phase plan: the first `earlyDays` days from the first scheduled run use the early cap and interval.
+  if (trigger === 'schedule' && !meta.has('firstScheduledDate')) meta.set('firstScheduledDate', today)
+  const first = meta.get('firstScheduledDate') ?? today
+  const early = (Date.parse(`${today}T00:00:00Z`) - Date.parse(`${first}T00:00:00Z`)) / 86400_000 < cfg.earlyDays
+  const dailyCapUsd = early ? cfg.earlyDailyCapUsd : cfg.dailyCapUsd
+
+  const skip = why => {
+    log({ event: 'skip', mode, date, why, tabsDeleted: retention.deleted })
+    return { skipped: why, rows: [], posts: 0, users: 0, runMicro: 0, stop: why, error: null }
+  }
+  if (meta.get('blockedDate') === today) return skip('X refused a call earlier today')
+  if (trigger === 'schedule') {
+    const last = Date.parse(meta.get('lastSearchAt') ?? '')
+    // 10 minutes of slack so an on-time tick is not pushed to the next one.
+    if (early && Number.isFinite(last) && nowMs - last < (cfg.earlyIntervalMinutes - 10) * 60_000) return skip('not due yet')
+    if (!early && Number.isFinite(last) && new Date(last).toISOString().slice(0, 10) === today) return skip('already searched today')
+  }
+
+  const { dayMicro: dayStart, monthMicro: monthStart } = await store.loadSpend(date)
+  const dailyCap = toMicro(dailyCapUsd), monthlyCap = toMicro(cfg.monthlyCapUsd)
+  const runCap = cfg.runCapUsd === undefined ? Infinity : toMicro(cfg.runCapUsd)
+  const seen = new Set(seenDays.keys())
+  const billedPosts = new Set([...seenDays].filter(([, d]) => d === today).map(([id]) => id))
+  const billedUsers = new Set([...users].filter(([, d]) => d === today).map(([id]) => id))
+  const rows = [], found = [], yields = []
+  let posts = 0, userReads = 0, computed = 0, actual = null, queriesRun = 0, queriesConfigured = 0, newHandles = 0, updatedHandles = 0
+  let stop = 'done', error = null, before = null
+  const spent = () => Math.max(computed, actual ?? 0)
+  const readBalance = async () => {
+    const usdLeft = await credits()
+    if (!Number.isFinite(usdLeft)) throw new Error('X credit balance is not a number')
+    return toMicro(usdLeft)
+  }
+
+  try {
+    const { queries: all, ignored } = selectQueries(await cands.loadQueryRows(), cfg)
+    if (ignored.length) log({ event: 'queries ignored', ignored })
+    const queries = all.slice(0, cfg.maxQueries ?? MAX_QUERIES)
+    queriesConfigured = queries.length
+    if (queries.length === 0) { stop = 'no valid active query'; throw new Error(stop) }
+
+    // Fail closed: no balance, no search.
+    try { before = await readBalance() } catch (e) { stop = 'cost unreadable'; throw e }
+    if (before <= 0) { stop = 'no X credits'; meta.set('blockedDate', today); throw new Error('X credit balance is zero: add credits in the X developer console') }
+    meta.set('lastSearchAt', now().toISOString())
+    await store.saveState(snapshot()) // if this cannot be written, nothing is bought
+
+    for (const { query, group } of queries) {
+      const full = buildQuery(query, cfg)
+      const key = crypto.createHash('sha1').update(full).digest('hex').slice(0, 12)
+      const dailyLeft = dailyCap - dayStart - spent(), monthLeft = monthlyCap - monthStart - spent(), runLeft = runCap - spent()
+      const n = planRequest({ perQuery: cfg.maxPostsPerQuery, dailyLeftMicro: Math.min(dailyLeft, runLeft), monthLeftMicro: Math.min(monthLeft, before - spent()) })
+      if (n === 0) { stop = monthLeft < dailyLeft ? 'monthly cap' : runLeft < dailyLeft ? 'run cap' : 'daily cap'; break }
+      let body
+      try { body = await search({ query: full, maxResults: n, sinceId: since.get(key) }) } catch (err) {
+        if (/answered 4(0[0-3])\b/.test(err.message) && !/answered 400/.test(err.message)) meta.set('blockedDate', today)
+        stop = 'error'; throw err
+      }
+      queriesRun++
+      for (const t of body.data ?? []) if (!billedPosts.has(String(t.id))) { billedPosts.add(String(t.id)); computed += PRICE_POST_MICRO }
+      for (const u of body.includes?.users ?? []) if (!billedUsers.has(String(u.id))) { billedUsers.add(String(u.id)); users.set(String(u.id), today); computed += PRICE_USER_MICRO }
+      const r = processResponse(query, body, seen, cfg)
+      rows.push(...r.rows)
+      found.push(...r.found.map(f => ({ ...f, query, group })))
+      yields.push({ query, n: r.rows.length })
+      posts += r.posts; userReads += r.users
+      const nid = maxId(since.get(key), r.newestId)
+      if (nid) newSince.set(key, nid)
+      try { actual = Math.max(0, before - await readBalance()) } catch (e) { stop = 'cost unreadable'; error = e; break }
+      // Over-run guard: X returned more than we asked for. Record it and stop.
+      if (r.posts > n) { stop = 'X returned more posts than requested'; error = new Error(stop); break }
+    }
+  } catch (err) { error = err; if (stop === 'done') stop = 'error' }
+
+  // Keep what was paid for, even when a later step failed.
+  try {
+    if (queriesRun > 0) {
+      if (rows.length > 0) {
+        // Recorded before the text is written, so retention can never lose track of a tab.
+        if (!tabs.has(date)) { tabs.set(date, now().toISOString()); await store.saveState({ ...snapshot(), since }) }
+        await store.appendRows(date, rows)
+        const r = await cands.upsert(found, date)
+        newHandles = r.added; updatedHandles = r.updated
+      }
+      // since_id and the seen list advance only after the rows are safely in the sheets.
+      for (const id of seen) if (!keptSeen.has(id) && !seenDays.has(id)) keptSeen.set(id, today)
+      await store.saveState(snapshot())
+    } else if (meta.get('blockedDate') === today) await store.saveState(snapshot())
+  } catch (err) { error = error ?? err; stop = 'error' }
+
+  const computedUsd = usd(computed), actualUsd = actual === null ? null : usd(actual), runMicro = spent()
+  const dayTotal = dayStart + runMicro, monthTotal = monthStart + runMicro
+  const yieldText = yields.map(y => `${y.query}=${y.n}`).join('; ')
+  const summary = { event: 'run', mode, date, trigger, queriesRun, queriesConfigured, postReads: posts, userReads,
+    newPosts: rows.length, newHandles, repeatHandles: updatedHandles, computedUsd, actualUsd, dayTotalUsd: usd(dayTotal), monthToDateUsd: usd(monthTotal),
+    dailyCapUsd, monthlyCapUsd: cfg.monthlyCapUsd, yields: yields.map(y => y.n), stoppedBecause: stop, tabsDeleted: retention.deleted, tabsWouldDelete: retention.wouldDelete, error: error?.message ?? null }
+  // Always record what this run cost, even when it failed: that record is what the caps are enforced from.
+  try { await store.appendRun([now().toISOString(), date, mode, queriesRun, posts, userReads, computedUsd, usd(dayTotal), usd(monthTotal), stop, actualUsd ?? '', newHandles, cell(yieldText), cell(error?.message ?? '')]) }
+  catch (e) { summary.runsTabError = e.message; error = error ?? e }
+  log(summary)
+  return { rows, found, posts, users: userReads, runMicro, newHandles, stop, error }
 }
 
 // ── Retention ────────────────────────────────────────────────────────────────
@@ -223,18 +337,48 @@ export function expiredTabs(records, nowMs) {
   return [...records].filter(([t, iso]) => DAY_TAB.test(t) && Number.isFinite(Date.parse(iso)) && nowMs - Date.parse(iso) >= RETENTION_HOURS * 3600_000).map(([t]) => t)
 }
 
-// ── Dry-run store (memory only, no network) ──────────────────────────────────
+// ── Dry-run stores (memory only, no network) ─────────────────────────────────
 
-export function memoryStore({ spend = { dayMicro: 0, monthMicro: 0 }, existingTabs = [], tabRecords = new Map() } = {}) {
+export function memoryStore({ spend = { dayMicro: 0, monthMicro: 0 }, existingTabs = [], tabRecords = new Map(), meta = new Map() } = {}) {
   const out = { tabs: new Map(existingTabs.map(t => [t, []])), runs: [], state: null, deletedTabs: [] }
   return Object.assign(out, {
     async listTabTitles() { return [...out.tabs.keys()] },
     async deleteTabs(titles) { for (const t of titles) { out.tabs.delete(t); out.deletedTabs.push(t) } },
-    async loadState() { return { since: new Map(), seen: new Map(), tabs: new Map(tabRecords) } },
+    async loadState() { return { since: new Map(), seen: new Map(), tabs: new Map(tabRecords), users: new Map(), meta: new Map(meta) } },
     async loadSpend() { return spend },
     async appendRows(date, rows) { out.tabs.set(date, [...(out.tabs.get(date) ?? []), ...rows]) },
     async saveState(s) { out.state = s },
     async appendRun(row) { out.runs.push(row) },
+  })
+}
+
+/**
+ * Pure. What to write for this run's posts: `bumps` are new "times seen" values for rows that exist (only that cell is
+ * ever written), `appends` are new seven-column rows. "scout status" (column H) is never written.
+ */
+export function planCandidates(existing, found, date) {
+  const byHandle = new Map(existing.map(e => [e.handle.toLowerCase(), { ...e }]))
+  const bumps = new Map(), appends = new Map()
+  for (const f of found) {
+    const k = f.handle.toLowerCase()
+    const have = byHandle.get(k)
+    if (have) { have.times += 1; bumps.set(have.row, have.times) }
+    else if (appends.has(k)) appends.get(k)[6] += 1
+    else appends.set(k, [cell(f.handle), f.userId, f.link, cell(f.query), cell(f.group), date, 1])
+  }
+  return { bumps: [...bumps].map(([row, times]) => ({ row, times })), appends: [...appends.values()] }
+}
+
+export function memoryCandidates(queryRows, rows = []) {
+  const out = { rows: rows.map(r => [...r]) }
+  return Object.assign(out, {
+    async loadQueryRows() { return queryRows },
+    async upsert(found, date) {
+      const plan = planCandidates(out.rows.map((r, i) => ({ row: i + 2, handle: String(r[0]), times: Number(r[6]) || 0 })), found, date)
+      for (const { row, times } of plan.bumps) out.rows[row - 2][6] = times
+      out.rows.push(...plan.appends)
+      return { added: plan.appends.length, updated: plan.bumps.length }
+    },
   })
 }
 
@@ -275,7 +419,7 @@ async function accessToken(sa) {
   return (await res.json()).access_token
 }
 
-export async function googleStore({ sa, sheetId }) {
+async function sheetClient({ sa, sheetId }) {
   const token = await accessToken(sa)
   const base = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}`
   const rng = (tab, a1) => encodeURIComponent(`'${tab}'!${a1}`)
@@ -296,25 +440,34 @@ export async function googleStore({ sa, sheetId }) {
       await googleFetch(`${base}:batchUpdate`, token, { method: 'POST', body: JSON.stringify({ requests: [{ updateSheetProperties: { properties: { sheetId: have.sheetId, hidden: true }, fields: 'hidden' } }] }) })
     }
   }
+  return { base, rng, put, append, get, tabs, ensureTab, token }
+}
+
+export async function googleStore({ sa, sheetId }) {
+  const { base, rng, put, append, get, tabs, ensureTab, token } = await sheetClient({ sa, sheetId })
   await ensureTab(STATE_TAB, { hidden: true, header: ['kind', 'key', 'value'] })
   await ensureTab(RUNS_TAB, { header: RUNS_COLUMNS })
+  await put(RUNS_TAB, 'A1', [RUNS_COLUMNS]) // an older tab has the first ten headings only
 
   return {
     async loadState() {
       const r = await get(STATE_TAB, 'A2:C')
-      const since = new Map(), seen = new Map(), tabs = new Map()
+      const since = new Map(), seen = new Map(), tabs = new Map(), users = new Map(), meta = new Map()
       for (const [kind, key, value] of r.values ?? []) {
         if (kind === 'since') since.set(String(key), String(value))
         else if (kind === 'seen') seen.set(String(key), String(value))
         else if (kind === 'tab') tabs.set(String(key), String(value))
+        else if (kind === 'user') users.set(String(key), String(value))
+        else if (kind === 'meta') meta.set(String(key), String(value))
       }
-      return { since, seen, tabs }
+      return { since, seen, tabs, users, meta }
     },
     async loadSpend(date) {
-      const r = await get(RUNS_TAB, 'A2:J')
+      const r = await get(RUNS_TAB, 'A2:K')
       let dayMicro = 0, monthMicro = 0
       for (const row of r.values ?? []) {
-        const d = String(row[1] ?? ''), est = Number(row[6])
+        // The higher of the computed price and the actual balance drop.
+        const d = String(row[1] ?? ''), est = Math.max(Number(row[6]), Number(row[10] ?? 0) || 0)
         if (!Number.isFinite(est)) continue
         if (d.slice(0, 7) === date.slice(0, 7)) monthMicro += toMicro(est)
         if (d === date) dayMicro += toMicro(est)
@@ -325,8 +478,9 @@ export async function googleStore({ sa, sheetId }) {
       await ensureTab(date, { header: COLUMNS })
       await append(date, rows)
     },
-    async saveState({ since, seen, tabs: records = new Map() }) {
-      const values = [...[...since].map(([k, v]) => ['since', k, v]), ...[...seen].map(([k, v]) => ['seen', k, v]), ...[...records].map(([k, v]) => ['tab', k, v])]
+    async saveState({ since, seen, tabs: records = new Map(), users = new Map(), meta = new Map() }) {
+      const of = (kind, map) => [...map].map(([k, v]) => [kind, k, v])
+      const values = [...of('since', since), ...of('seen', seen), ...of('tab', records), ...of('user', users), ...of('meta', meta)]
       await googleFetch(`${base}/values/${rng(STATE_TAB, 'A2:C')}:clear`, token, { method: 'POST', body: '{}' })
       if (values.length) await put(STATE_TAB, 'A2', values)
     },
@@ -343,18 +497,50 @@ export async function googleStore({ sa, sheetId }) {
   }
 }
 
+export async function googleCandidates({ sa, sheetId, seedQueries }) {
+  const { base, token, put, append, get, tabs, ensureTab } = await sheetClient({ sa, sheetId })
+  // A sheet made from a header-only file has one tab under another name: rename it rather than add a second.
+  if (!tabs.has(CANDIDATES_TAB) && tabs.size === 1) {
+    const [only] = tabs.values()
+    const a1 = await get(only.title, 'A1')
+    if (String(a1.values?.[0]?.[0] ?? '') === CANDIDATE_COLUMNS[0]) {
+      await googleFetch(`${base}:batchUpdate`, token, { method: 'POST', body: JSON.stringify({ requests: [{ updateSheetProperties: { properties: { sheetId: only.sheetId, title: CANDIDATES_TAB }, fields: 'title' } }] }) })
+      tabs.delete(only.title); tabs.set(CANDIDATES_TAB, { ...only, title: CANDIDATES_TAB })
+    }
+  }
+  await ensureTab(CANDIDATES_TAB, { header: CANDIDATE_COLUMNS })
+  const newQueries = !tabs.has(QUERIES_TAB)
+  await ensureTab(QUERIES_TAB)
+  if (newQueries) await put(QUERIES_TAB, 'A1', [QUERY_COLUMNS, ...seedQueries.map(q => [q.query, q.group, 'yes'])])
+
+  return {
+    async loadQueryRows() { return (await get(QUERIES_TAB, 'A2:C')).values ?? [] },
+    async upsert(found, date) {
+      // Read right before writing: Scout may have sorted or filled rows since the run began.
+      const r = await get(CANDIDATES_TAB, 'A2:G')
+      const existing = (r.values ?? []).map((v, i) => ({ row: i + 2, handle: String(v[0] ?? '').replace(/^'/, ''), times: Number(v[6]) || 0 })).filter(e => e.handle)
+      const plan = planCandidates(existing, found, date)
+      for (const { row, times } of plan.bumps) await put(CANDIDATES_TAB, `G${row}`, [[times]])
+      if (plan.appends.length) await append(CANDIDATES_TAB, plan.appends)
+      return { added: plan.appends.length, updated: plan.bumps.length }
+    },
+  }
+}
+
 // ── Main ─────────────────────────────────────────────────────────────────────
 
 /** Pure. Every secret a live run needs, checked before the first X request. Messages name secrets, never values. */
 export function requireSecrets(env) {
   const blank = v => v === undefined || v === null || String(v).trim() === ''
-  const missing = ['X_BEARER_TOKEN', 'GOOGLE_SERVICE_ACCOUNT_JSON', 'X_SEARCH_SHEET_ID'].filter(k => blank(env[k]))
+  const missing = ['X_BEARER_TOKEN', 'GOOGLE_SERVICE_ACCOUNT_JSON', 'X_SEARCH_SHEET_ID', 'X_CANDIDATES_SHEET_ID'].filter(k => blank(env[k]))
   if (missing.length) throw new Error(`missing required ${missing.join(', ')}. Nothing was requested from X.`)
   let sa
   try { sa = JSON.parse(env.GOOGLE_SERVICE_ACCOUNT_JSON) } catch { throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON is not valid JSON. Nothing was requested from X.') }
   if (typeof sa?.client_email !== 'string' || typeof sa?.private_key !== 'string') throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON has no client_email and private_key. Nothing was requested from X.')
-  if (!/^[A-Za-z0-9_-]{20,}$/.test(env.X_SEARCH_SHEET_ID.trim())) throw new Error('X_SEARCH_SHEET_ID does not look like a sheet id. Nothing was requested from X.')
-  return { token: env.X_BEARER_TOKEN.trim(), sa, sheetId: env.X_SEARCH_SHEET_ID.trim() }
+  for (const k of ['X_SEARCH_SHEET_ID', 'X_CANDIDATES_SHEET_ID']) {
+    if (!/^[A-Za-z0-9_-]{20,}$/.test(env[k].trim())) throw new Error(`${k} does not look like a sheet id. Nothing was requested from X.`)
+  }
+  return { token: env.X_BEARER_TOKEN.trim(), sa, sheetId: env.X_SEARCH_SHEET_ID.trim(), candidatesId: env.X_CANDIDATES_SHEET_ID.trim() }
 }
 
 async function main() {
@@ -364,21 +550,24 @@ async function main() {
   const date = process.env.X_SEARCH_DATE || new Date().toISOString().slice(0, 10)
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('X_SEARCH_DATE must be YYYY-MM-DD')
 
-  let search, store
+  let search, credits, store, cands
   if (dry) {
     search = fixtureSearch(JSON.parse(fs.readFileSync(path.join(root, 'scripts/fixtures/x-search-fixture.json'), 'utf8')))
+    credits = async () => 70
     store = memoryStore()
+    cands = memoryCandidates(cfg.seedQueries.map(q => [q.query, q.group, 'yes']))
   } else {
-    const { token, sa, sheetId } = requireSecrets(process.env)
+    const { token, sa, sheetId, candidatesId } = requireSecrets(process.env)
     store = await googleStore({ sa, sheetId })
+    cands = await googleCandidates({ sa, sheetId: candidatesId, seedQueries: cfg.seedQueries })
     search = xSearch(token)
+    credits = xCredits(token)
   }
-  const r = await runJob({ cfg, search, store, date, mode: dry ? 'dry-run' : 'live' })
-  if (dry) {
-    console.log(`DRY RUN (fixture, no X call, nothing written): would append ${r.rows.length} rows to tab "${date}"`)
-    for (const row of r.rows) console.log(JSON.stringify(row))
-  }
-  if (r.stop === 'daily cap' || r.stop === 'monthly cap') console.log(`::warning::stopped at the ${r.stop}`)
+  const trigger = process.env.GITHUB_EVENT_NAME === 'schedule' ? 'schedule' : 'manual'
+  const r = await runJob({ cfg, search, credits, store, cands, date, mode: dry ? 'dry-run' : 'live', trigger })
+  // The workflow log is public: counts only, never handles or post text.
+  if (dry) console.log(`DRY RUN (fixture, no X call, nothing written): would append ${r.rows.length} rows to tab "${date}" and ${r.newHandles} new candidates`)
+  if (['daily cap', 'monthly cap'].includes(r.stop)) console.log(`::warning::stopped at the ${r.stop}`)
   if (r.error) throw r.error
 }
 
