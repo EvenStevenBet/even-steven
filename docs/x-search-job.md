@@ -1,48 +1,53 @@
 # X lead search job
 
-Read-only daily search of X recent posts for lead research. Writes one tab per day to the Google Sheet "ES - X Search".
+Read-only search of X recent posts for lead research. Post text goes to one tab per day in "ES - X Search" and is deleted
+about a day later. Each new handle gets one row, with no post text, in "ES - X Candidates".
 
-- Code: `scripts/x-search.mjs` (job), `scripts/x-search-client.mjs` (the only file that talks to X: one GET endpoint).
-- Queries: `data/x-search-queries.json` (reviewed by PR; validated on every run).
-- Workflow: `.github/workflows/x-search.yml` (daily 13:30 UTC + manual dispatch).
-- Not part of this job: the Grok Bot X connector, any model/agent, any posting or user-context X token.
+- Code: `scripts/x-search.mjs` (job), `scripts/x-search-client.mjs` (the only file that talks to X: two GET endpoints,
+  recent search and credit balance, app-only Bearer Token).
+- Queries: the "Queries" tab of "ES - X Candidates" (query, group, active), seeded once from `data/x-search-queries.json`.
+- Caps and phases: `data/x-search-queries.json` (reviewed by PR).
+- Workflow: `.github/workflows/x-search.yml`.
+- Not part of this job: replies, DMs, any posting or user-context X token, any model or agent, wallet lookups.
 
-## Setup (Jeff sets these; values never go in the repo)
+X app description: "contacting people individually by hand, not automated. The app reads public posts to find people to contact."
+
+## Settings (values never go in the repo)
 
 | Name | Kind | Purpose |
 |---|---|---|
 | `X_BEARER_TOKEN` | secret | App-only Bearer Token of the read-only X app |
-| `GOOGLE_SERVICE_ACCOUNT_JSON` | secret | Service account key; share the sheet with its email as Editor |
-| `X_SEARCH_SHEET_ID` | variable | Id of the "ES - X Search" spreadsheet (from its URL) |
-| `X_SEARCH_DAILY_CAP_USD` / `X_SEARCH_MONTHLY_CAP_USD` | variables | Hard caps in estimated dollars; unset = values in the config (3 / 25) |
-| `X_SEARCH_ENABLED` | variable | Must be exactly `true` for the *scheduled* run to go live |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | secret | Service account key; both sheets are shared with its email as Editor |
+| `X_SEARCH_SHEET_ID` | variable | Id of "ES - X Search" |
+| `X_CANDIDATES_SHEET_ID` | variable | Id of "ES - X Candidates" |
+| `X_SEARCH_ENABLED` | variable | Must be exactly `true` for scheduled runs to go live |
 
-## Sheet layout
+## Schedule and caps
 
-- `YYYY-MM-DD`: handle, post link, post text, date, query. Appended RAW; leading `= + - @` get a `'` prefix. Deleted about a day later (see Data retention).
-- `_state` (hidden): `since` per query, `seen` post ids (kept 8 days), and `tab` first-write times. Advanced only after rows are written.
-- `_runs`: one row per run: time, date, mode, queries run, post reads, user reads, est. USD, day total, month-to-date, stop reason.
+The cron ticks every 20 minutes and the script decides whether a search is due. For 4 days from the first scheduled run:
+every 3 hours, $10 a day. After that: once a UTC day, $3 a day. Monthly (calendar, UTC): $60. X-side spending limit: $70,
+auto-recharge off. GitHub drops and delays cron ticks, so runs can be further apart than planned.
 
-## Data retention
+Price: $0.005 per post read, $0.010 per user read, deduplicated per UTC day. Actual cost is the drop in the X credit balance,
+read before and after each request. The caps count the higher of actual and computed. Each request is sized so that even the
+worst case cannot pass a cap. The job stops, with no retry, if the balance cannot be read or is zero; after a 401, 402 or 403
+it makes no more X calls that UTC day. `_runs` is the budget ledger: do not edit or delete it.
 
-Post text and links stay in the sheet for about a day. Every live run, after writing, deletes the daily tabs this job created
-(recorded with their first-write time in `_state`) once they are at least 20 hours old; the threshold is under 24h because a
-once-a-day job would otherwise miss a tab that is 23h59 old. `_state`, `_runs`, `Leads` and any tab the job did not create are
-never touched. A dry run deletes nothing and logs what it would delete. If the daily run is skipped (GitHub's cron can drop
-runs), tabs stay until the next run; dispatch the workflow by hand to clear them.
+## Query checks
 
-The job keeps no post text beyond that. `_state` keeps one `since_id` per query and the post ids seen in the last 8 days (for
-dedupe). It stores no location data and no off-X data about the people in the posts, and nothing in it matches handles to
-wallets, GitHub, Discord or other accounts.
+Active rows only, at most 25. Letters, digits, spaces, quotes, parentheses, colon and hyphen only, which rules out URLs,
+@mentions and commands. Also refused: wallet-like strings and any operator except `-is:retweet`, `-is:reply`, `-has:links`,
+`lang:en`. Retweets and replies are always excluded. A refused row is logged by row number and ignored. A person's plain name
+cannot be detected automatically.
 
-## Cost model
+## Sheets
 
-$0.005 per post read, $0.010 per user read (docs.x.com pricing, checked 2026-11-15). Each request is sized so that,
-even if every post returned a distinct user, it cannot pass the daily or monthly cap (worst case $0.015 per post).
-X bills per unique resource per UTC day, so real cost is at or below the estimate. Spend is read back from `_runs`.
-The sheet is the budget ledger: if `_runs` is edited or deleted the caps lose their memory.
+- Candidates: handle, user id, post link, matched query, group, date first seen, times seen, scout status. A repeat handle
+  changes "times seen" only. The job never writes "scout status" and never deletes a row.
+- X Search `YYYY-MM-DD`: handle, post link, post text, date, query. Deleted once 20 hours old, checked on every live tick,
+  including ticks that do not search. If GitHub skips ticks, deletion is late by the same amount; a disabled job deletes nothing.
+- X Search `_state` (hidden): since ids, seen post ids (8 days), tab times, users billed today, phase dates.
+- X Search `_runs`: time, date, mode, queries, post reads, user reads, computed USD, day total, month-to-date, stop reason,
+  actual USD, new handles, yield by query, error.
 
-## First live run
-
-Manual dispatch, `dry_run` unticked, defaults (1 query, 10 posts, about $0.05-0.15). Needs Jeff's go.
-Then set `X_SEARCH_ENABLED=true` to let the daily schedule go live.
+The workflow log is public, so it carries counts only: no handles, no post text, no balance.

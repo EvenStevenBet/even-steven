@@ -1,15 +1,61 @@
 {
-  "queries": [
-    "(\"I built\" OR \"my\") (polymarket OR kalshi) bot -has:links",
-    "\"nfl model\" (spread OR picks OR betting)",
-    "(\"I built\" OR \"my\") (\"betting model\" OR \"sports betting model\" OR \"sportsbook model\") -has:links",
-    "(\"I built\" OR \"my\") (NFL OR NBA) model -has:links",
-    "(\"I built\" OR \"my\") (\"prediction market\" OR \"prediction markets\") (agent OR bot) -has:links",
-    "(\"I built\" OR \"my\") (arbitrage OR \"trading agent\" OR \"trading bot\") -has:links"
+  "seedQueries": [
+    {
+      "query": "my polymarket bot",
+      "group": "prediction-market bots"
+    },
+    {
+      "query": "my kalshi bot",
+      "group": "prediction-market bots"
+    },
+    {
+      "query": "\"I built\" polymarket bot",
+      "group": "prediction-market bots"
+    },
+    {
+      "query": "\"I built\" kalshi bot",
+      "group": "prediction-market bots"
+    },
+    {
+      "query": "\"open sourced my\" betting bot",
+      "group": "prediction-market bots"
+    },
+    {
+      "query": "built a sports betting model",
+      "group": "sports models"
+    },
+    {
+      "query": "\"nfl betting model\"",
+      "group": "sports models"
+    },
+    {
+      "query": "\"my nfl model\" (spread OR picks OR betting) -has:links",
+      "group": "sports models"
+    },
+    {
+      "query": "\"my betting model\" -has:links",
+      "group": "sports models"
+    },
+    {
+      "query": "(\"I built\" OR \"my\") (\"prediction market\" OR \"prediction markets\") agent -has:links",
+      "group": "agent builders"
+    },
+    {
+      "query": "\"my agent\" (polymarket OR kalshi) -has:links",
+      "group": "agent builders"
+    },
+    {
+      "query": "(\"I built\" OR \"my\") (\"trading agent\" OR \"betting agent\") -has:links",
+      "group": "agent builders"
+    }
   ],
   "excludeRetweets": true,
+  "excludeReplies": true,
   "lang": "en",
   "maxPostsPerQuery": 50,
+  "earlyDailyCapUsd": 10,
+  "earlyDays": 4,
+  "earlyIntervalMinutes": 180,
   "dailyCapUsd": 3,
-  "monthlyCapUsd": 25
+  "monthlyCapUsd": 60
 }
