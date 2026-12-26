@@ -168,6 +168,16 @@ export function processResponse(query, body, seen, { excludeRetweets = true } = 
 
 const maxId = (a, b) => (a && b ? (BigInt(a) >= BigInt(b) ? a : b) : (a ?? b))
 
+// X answers 400 to a since_id older than 7 days, so anything older than 6 is left out of the request.
+const SINCE_MAX_AGE_MS = 6 * 86400_000
+const X_EPOCH_MS = 1288834974657n // a post id carries its creation time: (id >> 22) + this
+
+/** Pure. The stored since_id if X will still accept it, else undefined. */
+export function usableSinceId(id, nowMs) {
+  if (!/^\d{1,20}$/.test(String(id))) return undefined
+  return nowMs - Number((BigInt(id) >> 22n) + X_EPOCH_MS) <= SINCE_MAX_AGE_MS ? String(id) : undefined
+}
+
 // ── Cost caps ────────────────────────────────────────────────────────────────
 
 export const usd = micro => Math.round(micro) / MICRO
@@ -272,7 +282,7 @@ export async function runJob({ cfg, search, credits, store, cands, date, mode, t
       const n = planRequest({ perQuery: cfg.maxPostsPerQuery, dailyLeftMicro: Math.min(dailyLeft, runLeft), monthLeftMicro: Math.min(monthLeft, before - spent()) })
       if (n === 0) { stop = monthLeft < dailyLeft ? 'monthly cap' : runLeft < dailyLeft ? 'run cap' : 'daily cap'; break }
       let body
-      try { body = await search({ query: full, maxResults: n, sinceId: since.get(key) }) } catch (err) {
+      try { body = await search({ query: full, maxResults: n, sinceId: usableSinceId(since.get(key), nowMs) }) } catch (err) {
         if (/answered 4(0[0-3])\b/.test(err.message) && !/answered 400/.test(err.message)) meta.set('blockedDate', today)
         stop = 'error'; throw err
       }
