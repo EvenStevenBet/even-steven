@@ -7,13 +7,15 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { xCredits, xSearch } from './x-search-client.mjs'
-import { applyEnv, buildQuery, cell, estimateMicro, expiredTabs, fixtureSearch, googleStore, memoryStore, planRequest, processResponse, requireSecrets, runJob, validateConfig, toMicro, googleCandidates, memoryCandidates, planCandidates, queryProblem, selectQueries } from './x-search.mjs'
+import { applyEnv, buildQuery, cell, estimateMicro, expiredTabs, fixtureSearch, googleStore, memoryStore, planRequest, processResponse, requireSecrets, runJob, validateConfig, toMicro, googleCandidates, memoryCandidates, planCandidates, queryProblem, selectQueries, usableSinceId } from './x-search.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..')
 const read = p => fs.readFileSync(path.join(root, p), 'utf8')
 const fixture = JSON.parse(read('scripts/fixtures/x-search-fixture.json'))
 const baseCfg = () => validateConfig({ seedQueries: [{ query: '"polymarket bot"', group: 'a' }, { query: '"kalshi bot"', group: 'b' }], maxPostsPerQuery: 50, dailyCapUsd: 3, monthlyCapUsd: 25 })
+// A post id created at `ms`, as X would number it.
+const idAt = ms => String((BigInt(ms) - 1288834974657n) << 22n)
 const QROWS = [['"polymarket bot"', 'a', 'yes'], ['"kalshi bot"', 'b', 'yes']]
 const credits = async () => 70
 const run = o => runJob({ credits, cands: memoryCandidates(QROWS), ...o })
@@ -140,10 +142,30 @@ test('a run writes values RAW only and advances since_id and seen only after the
   assert.ok(store.state.seen.has('1002'))
 
   // second run: state says what was read; since_id is sent per query and ids never repeat
+  // The fixture's tiny ids read as years old, so give the stored values recent ones.
+  const recent = [idAt(Date.now() - 3600_000), idAt(Date.now() - 7200_000)]
+  const since = new Map([...store.state.since.keys()].map((k, i) => [k, recent[i]]))
   const sent = []
-  const store2 = { ...memoryStore(), loadState: async () => store.state, saveState: async () => {} }
+  const store2 = { ...memoryStore(), loadState: async () => ({ ...store.state, since }), saveState: async () => {} }
   await run({ cfg: baseCfg(), search: async a => { sent.push(a.sinceId); return fixtureSearch(fixture)() }, store: store2, date: '2026-11-18', mode: 'dry-run' })
-  assert.deepEqual(sent.sort(), ['1004', '2002'].sort())
+  assert.deepEqual(sent.sort(), [...recent].sort())
+})
+
+test('a since_id older than 6 days is not sent to X', async () => {
+  const now = Date.parse('2026-12-25T12:00:00Z'), day = 86400_000
+  assert.equal(usableSinceId(idAt(now - 6 * day), now), idAt(now - 6 * day))
+  assert.equal(usableSinceId(idAt(now - 6 * day - 1), now), undefined)
+  assert.equal(usableSinceId(undefined, now), undefined)
+
+  // In a run: the old id is left out of the request, the recent one is sent.
+  const first = memoryStore()
+  await run({ cfg: baseCfg(), search: fixtureSearch(fixture), store: first, date: '2026-12-25', mode: 'dry-run' })
+  const [a, b] = [...first.state.since.keys()]
+  const since = new Map([[a, idAt(now - 30 * day)], [b, idAt(now - day)]])
+  const sent = []
+  const store = { ...memoryStore(), loadState: async () => ({ ...first.state, since }), saveState: async () => {} }
+  await run({ cfg: baseCfg(), search: async x => { sent.push(x.sinceId); return { data: [], meta: {} } }, store, date: '2026-12-25', mode: 'dry-run', now: () => new Date(now) })
+  assert.deepEqual(sent, [undefined, idAt(now - day)])
 })
 
 test('a failed sheet write leaves since_id and state untouched, and the run still records its cost', async () => {
