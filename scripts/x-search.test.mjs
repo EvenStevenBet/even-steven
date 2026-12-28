@@ -484,11 +484,19 @@ test('daily and monthly caps stop the job, counting actual cost when it is highe
     assert.equal(r.stop, stop)
   }
   assert.equal(calls, 0)
-  const balances = [70, 67]
-  const { r } = await quiet(() => run({ cfg: baseCfg(), search, credits: async () => balances.shift() ?? 67, store: memoryStore(), date: '2026-12-22', mode: 'live' }))
-  assert.equal(calls, 1)
+  // Actual cost is read every tenth billed query: a $3 drop seen there stops the run at the daily cap.
+  let id = 0, reads = 0
+  const billed = async () => ({ data: [{ id: String(++id), author_id: 'a', text: 't' }] })
+  const cands = memoryCandidates(Array.from({ length: 25 }, (_, i) => [`model number ${i}`, 'g', 'yes']))
+  const { r } = await quiet(() => run({ cfg: baseCfg(), search: billed, credits: async () => (++reads === 1 ? 70 : 67), cands, store: memoryStore(), date: '2026-12-22', mode: 'live' }))
   assert.equal(r.stop, 'daily cap')
+  assert.equal(id, 10)
+  assert.equal(reads, 3) // before, the tenth billed query, the end
   assert.equal(r.runMicro, toMicro(3))
+  // Queries that return nothing cost nothing and add no balance reads.
+  reads = 0
+  await quiet(() => run({ cfg: baseCfg(), search: async () => ({ data: [] }), credits: async () => { reads++; return 70 }, cands, store: memoryStore(), date: '2026-12-22', mode: 'live' }))
+  assert.equal(reads, 2)
 })
 
 test('fail closed: unreadable balance, no credits, or a refused call, with no retry', async () => {

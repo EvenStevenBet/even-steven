@@ -31,7 +31,8 @@ every 3 hours, $10 a day. After that: once a UTC day, $3 a day. Monthly (calenda
 auto-recharge off. GitHub drops and delays cron ticks, so runs can be further apart than planned.
 
 Price: $0.005 per post read, $0.010 per user read, deduplicated per UTC day. Actual cost is the drop in the X credit balance,
-read before and after each request. The caps count the higher of actual and computed. Each request is sized so that even the
+read before the run, every tenth billed query and at the end
+(X rate-limits that endpoint). The caps count the higher of actual and computed. Each request is sized so that even the
 worst case cannot pass a cap. The job stops, with no retry, if the balance cannot be read or is zero; after a 401, 402 or 403
 it makes no more X calls that UTC day. `_runs` is the budget ledger: do not edit or delete it.
 
