@@ -107,14 +107,6 @@
     {
       "query": "\"odds api\" python",
       "group": "quants"
-    },
-    {
-      "query": "(\"SX Bet\" OR Azuro OR \"Overtime Markets\")",
-      "group": "onchain books"
-    },
-    {
-      "query": "\"AI agent\" betting",
-      "group": "agents + sports"
     }
   ],
   "excludeRetweets": true,
@@ -125,5 +117,10 @@
   "earlyDays": 14,
   "earlyIntervalMinutes": 180,
   "dailyCapUsd": 3,
-  "monthlyCapUsd": 60
+  "monthlyCapUsd": 60,
+  "retiredQueries": [
+    "\"AI agent\" betting",
+    "(\"SX Bet\" OR Azuro OR \"Overtime Markets\")",
+    "(\"limited me\" OR \"got limited\" OR \"limited my account\") (draftkings OR fanduel OR sportsbook) -has:links"
+  ]
 }

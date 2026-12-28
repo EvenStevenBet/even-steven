@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { xCredits, xSearch } from './x-search-client.mjs'
-import { applyEnv, buildQuery, cell, estimateMicro, expiredTabs, fixtureSearch, googleStore, memoryStore, planRequest, processResponse, requireSecrets, runJob, validateConfig, toMicro, googleCandidates, memoryCandidates, planCandidates, queryProblem, selectQueries, usableSinceId, missingSeeds, trackerHandles } from './x-search.mjs'
+import { applyEnv, buildQuery, cell, estimateMicro, expiredTabs, fixtureSearch, googleStore, memoryStore, planRequest, processResponse, requireSecrets, runJob, validateConfig, toMicro, googleCandidates, memoryCandidates, planCandidates, queryProblem, selectQueries, usableSinceId, missingSeeds, trackerHandles, retiredRows, sumSpend } from './x-search.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..')
@@ -68,7 +68,7 @@ test('SAFETY: post text is never sent anywhere: no model SDK, process runner, ev
 test('the shipped config is valid: caps, about 12 seeds, retweets and replies excluded', () => {
   const cfg = validateConfig(JSON.parse(read('data/x-search-queries.json')))
   assert.deepEqual([cfg.earlyDailyCapUsd, cfg.earlyDays, cfg.earlyIntervalMinutes, cfg.dailyCapUsd, cfg.monthlyCapUsd], [10, 14, 180, 3, 60])
-  assert.equal(cfg.seedQueries.length, 29)
+  assert.equal(cfg.seedQueries.length, 27)
   assert.deepEqual(['limited bettors', 'juice', 'exchange users', 'pickers'].map(g => cfg.seedQueries.filter(s => s.group === g).length), [1, 1, 2, 4])
   assert.equal(cfg.seedQueries.filter(s => s.group === 'sports models').length, 7)
   for (const s of cfg.seedQueries) assert.match(buildQuery(s.query, cfg), /-is:retweet -is:reply lang:en$/)
@@ -532,4 +532,20 @@ test('schedule: every 3 hours at $10 for fourteen days, then once a day at $3', 
   assert.equal((await at('2027-01-04T09:00:00Z', [...started, ['lastSearchAt', '2027-01-04T06:00:00Z']])).s.dailyCapUsd, 10)
   assert.equal((await at('2027-01-05T00:10:00Z', started)).s.dailyCapUsd, 3)
   assert.equal((await at('2027-01-05T15:00:00Z', [...started, ['lastSearchAt', '2027-01-05T00:10:00Z']])).r.skipped, 'already searched today')
+})
+
+test('retired queries are set to "no" and never seeded again', () => {
+  const cfg = JSON.parse(fs.readFileSync(new URL('../data/x-search-queries.json', import.meta.url), 'utf8'))
+  assert.equal(cfg.retiredQueries.length, 3)
+  const rows = [['query', 'group', 'active'], [cfg.retiredQueries[0], 'g', 'yes'], ['keep me', 'g', 'yes'], [cfg.retiredQueries[1], 'g', 'no'], [cfg.retiredQueries[2].toUpperCase(), 'g', 'yes']]
+  assert.deepEqual(retiredRows(rows, cfg.retiredQueries), [2, 5])
+  const added = missingSeeds([], cfg.seedQueries).map(r => r[0])
+  assert.ok(cfg.retiredQueries.every(q => !added.includes(q)))
+  assert.throws(() => validateConfig({ ...cfg, seedQueries: [...cfg.seedQueries, { query: cfg.retiredQueries[0], group: 'g' }] }), /retired/)
+})
+
+test('spend: email finder rows count toward the month, not the search day', () => {
+  const row = (date, mode, est, actual = '') => ['t', date, mode, 0, 0, 0, est, 0, 0, 'done', actual]
+  assert.deepEqual(sumSpend([row('2026-12-28', 'live', 2), row('2026-12-28', 'email', 1, 1.5), row('2026-12-01', 'email', 1), row('2026-11-30', 'live', 9)], '2026-12-28'),
+    { dayMicro: 2_000_000, emailDayMicro: 1_500_000, monthMicro: 4_500_000 })
 })
