@@ -42,6 +42,11 @@ Accounts whose handle or post mentions PrizePicks, Underdog Fantasy, DFS, Parlay
 already in Candidates are never added twice. With the repository variable `X_TRACKER_SHEET_ID` set, and that sheet shared
 with the service account as Viewer, handles in the tracker are not listed either; if it cannot be read, nothing is bought.
 
+## Retired queries
+
+`retiredQueries` in `data/x-search-queries.json` lists queries that are never seeded again. The job sets their Queries row
+to "no" on every tick, so setting one back to "yes" in the sheet does not stick: take it off the list first.
+
 ## Query checks
 
 Active rows only, at most 35. Letters, digits, spaces, quotes, parentheses, colon and hyphen only, which rules out URLs,
@@ -63,8 +68,9 @@ The workflow log is public, so it carries counts only: no handles, no post text,
 
 ## Email finder
 
-`scripts/x-email-finder.mjs`, `.github/workflows/x-email-finder.yml`: daily at 15:23 UTC and by hand. $3 X spend cap per
-run ($0.010 per user looked up). Not counted in the search job's $60 monthly cap.
+`scripts/x-email-finder.mjs`, `.github/workflows/x-email-finder.yml`: daily at 15:23 UTC and by hand. $1 X spend cap per
+UTC day ($0.010 per user looked up), inside the $60 monthly cap: the finder writes its spend to `_runs` (mode `email`) and
+stops at the month's cap. Its rows do not reduce the search's daily cap.
 
 - Accounts: "Candidates" handles plus the "Email accounts" tab (handle, include). `no` = never looked up. The manual inputs
   `add_handles` and `exclude_handles` write that tab; handle lists are not kept in this public repository.
@@ -72,5 +78,8 @@ run ($0.010 per user looked up). Not counted in the search job's $60 monthly cap
   Obeys robots.txt. No cookies or logins. Social networks and GitHub are never opened.
 - Keeps a personal mailbox or the site's own domain (on a link-in-bio, the creator's business domain). Refuses platform,
   vendor and GitHub addresses. Nothing is guessed.
+- Also skipped: press, media, editorial, billing, accounts, dispute and corrections mailboxes; `.uk`, `.eu` and EU country
+  domains; and an address from a terms, privacy or legal page unless the site is named after the account. Rows written
+  earlier are checked the same way, and a refused address is replaced with "skipped: reason".
 - "Emails" tab: handle, email, page URL, date; one row per handle, including "none found". Delete a row to check it again.
 - The log has counts only.

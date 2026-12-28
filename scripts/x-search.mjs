@@ -44,7 +44,7 @@ const MAX_QUERIES = 35
 const BALANCE_EVERY = 10
 const MAX_QUERY_LEN = 400   // the config text; the composed query must also fit X's 512-char limit
 const MAX_COMPOSED_LEN = 512
-const KNOWN_KEYS = new Set(['seedQueries', 'excludeRetweets', 'excludeReplies', 'lang', 'maxPostsPerQuery', 'dailyCapUsd', 'earlyDailyCapUsd', 'earlyDays', 'earlyIntervalMinutes', 'monthlyCapUsd'])
+const KNOWN_KEYS = new Set(['seedQueries', 'retiredQueries', 'excludeRetweets', 'excludeReplies', 'lang', 'maxPostsPerQuery', 'dailyCapUsd', 'earlyDailyCapUsd', 'earlyDays', 'earlyIntervalMinutes', 'monthlyCapUsd'])
 
 // ── Config and query checks ──────────────────────────────────────────────────
 
@@ -99,6 +99,9 @@ export function validateConfig(cfg) {
     const why = queryProblem(s?.query)
     if (why) throw new Error(`config: seed query refused: ${why}`)
   }
+  const retired = cfg.retiredQueries ?? []
+  if (!Array.isArray(retired) || retired.some(q => typeof q !== 'string')) throw new Error('config: retiredQueries must be an array of query texts')
+  if (cfg.seedQueries.some(s => retired.some(q => sameQuery(q, s.query)))) throw new Error('config: a retired query is also a seed query')
   if (cfg.lang !== undefined && !/^[a-z]{2,3}$/.test(cfg.lang)) throw new Error('config: lang must be a 2-3 letter code')
   const mp = cfg.maxPostsPerQuery ?? 50
   if (!Number.isInteger(mp) || mp < 10 || mp > 100) throw new Error('config: maxPostsPerQuery must be an integer 10-100 (X minimum is 10)')
@@ -140,11 +143,19 @@ export function applyEnv(cfg, env) {
   return out
 }
 
+const normQuery = q => String(q ?? '').trim().toLowerCase()
+const sameQuery = (a, b) => normQuery(a) === normQuery(b)
+
+/** Pure. Row numbers of retired queries that are not set to "no" yet. */
+export function retiredRows(rows, retired) {
+  const off = new Set(retired.map(normQuery))
+  return rows.flatMap((r, i) => (off.has(normQuery(r[0])) && normQuery(r[2]) !== 'no' ? [i + 1] : []))
+}
+
 /** Pure. Queries tab rows for the seeds whose text is in no row yet. A row set to "no" counts as present. */
 export function missingSeeds(rows, seedQueries) {
-  const norm = q => String(q ?? '').trim().toLowerCase()
-  const have = new Set(rows.map(r => norm(r[0])))
-  return seedQueries.filter(s => !have.has(norm(s.query))).map(s => [s.query, s.group, 'yes'])
+  const have = new Set(rows.map(r => normQuery(r[0])))
+  return seedQueries.filter(s => !have.has(normQuery(s.query))).map(s => [s.query, s.group, 'yes'])
 }
 
 // ── Cell safety and rows ─────────────────────────────────────────────────────
@@ -221,6 +232,26 @@ export function planRequest({ perQuery, dailyLeftMicro, monthLeftMicro }) {
 }
 
 export const estimateMicro = (posts, users) => posts * PRICE_POST_MICRO + users * PRICE_USER_MICRO
+
+export const EMAIL_MODE = 'email'
+
+/**
+ * Pure. Spend so far from "_runs" rows. The month counts every row, email finder included; dayMicro is the search's
+ * day and emailDayMicro the finder's, each with its own daily cap.
+ */
+export function sumSpend(rows, date) {
+  let dayMicro = 0, emailDayMicro = 0, monthMicro = 0
+  for (const row of rows) {
+    // The higher of the computed price and the actual balance drop.
+    const d = String(row[1] ?? ''), est = Math.max(Number(row[6]), Number(row[10] ?? 0) || 0)
+    if (!Number.isFinite(est)) continue
+    if (d.slice(0, 7) === date.slice(0, 7)) monthMicro += toMicro(est)
+    if (d !== date) continue
+    if (row[2] === EMAIL_MODE) emailDayMicro += toMicro(est)
+    else dayMicro += toMicro(est)
+  }
+  return { dayMicro, emailDayMicro, monthMicro }
+}
 
 // ── The run (stores, search and credits are injected: tests and dry-run use no network) ──
 
@@ -512,14 +543,7 @@ export async function googleStore({ sa, sheetId }) {
     },
     async loadSpend(date) {
       const r = await get(RUNS_TAB, 'A2:K')
-      let dayMicro = 0, monthMicro = 0
-      for (const row of r.values ?? []) {
-        // The higher of the computed price and the actual balance drop.
-        const d = String(row[1] ?? ''), est = Math.max(Number(row[6]), Number(row[10] ?? 0) || 0)
-        if (!Number.isFinite(est)) continue
-        if (d.slice(0, 7) === date.slice(0, 7)) monthMicro += toMicro(est)
-        if (d === date) dayMicro += toMicro(est)
-      }
+      const { dayMicro, monthMicro } = sumSpend(r.values ?? [], date)
       return { dayMicro, monthMicro }
     },
     async appendRows(date, rows) {
@@ -545,7 +569,7 @@ export async function googleStore({ sa, sheetId }) {
   }
 }
 
-export async function googleCandidates({ sa, sheetId, seedQueries, trackerId }) {
+export async function googleCandidates({ sa, sheetId, seedQueries, retiredQueries = [], trackerId }) {
   const { base, token, put, append, get, tabs, ensureTab } = await sheetClient({ sa, sheetId })
   // A sheet made from a header-only file has one tab under another name: rename it rather than add a second.
   if (!tabs.has(CANDIDATES_TAB) && tabs.size === 1) {
@@ -558,8 +582,10 @@ export async function googleCandidates({ sa, sheetId, seedQueries, trackerId }) 
   }
   await ensureTab(CANDIDATES_TAB, { header: CANDIDATE_COLUMNS })
   await ensureTab(QUERIES_TAB)
-  // Every run adds the seeds the tab lacks, below what is there. Existing rows are never written.
+  // Every run adds the seeds the tab lacks, below what is there. The only write to an existing row is "no" for a
+  // query the reviewed config has retired.
   const queryRows = (await get(QUERIES_TAB, 'A1:C')).values ?? []
+  for (const row of retiredRows(queryRows, retiredQueries)) await put(QUERIES_TAB, `C${row}`, [['no']])
   const missing = missingSeeds(queryRows, seedQueries)
   if (missing.length) await (queryRows.length === 0 ? put(QUERIES_TAB, 'A1', [QUERY_COLUMNS, ...missing]) : append(QUERIES_TAB, missing))
 
@@ -616,7 +642,7 @@ async function main() {
   } else {
     const { token, sa, sheetId, candidatesId } = requireSecrets(process.env)
     store = await googleStore({ sa, sheetId })
-    cands = await googleCandidates({ sa, sheetId: candidatesId, seedQueries: cfg.seedQueries, trackerId: process.env.X_TRACKER_SHEET_ID?.trim() })
+    cands = await googleCandidates({ sa, sheetId: candidatesId, seedQueries: cfg.seedQueries, retiredQueries: cfg.retiredQueries, trackerId: process.env.X_TRACKER_SHEET_ID?.trim() })
     search = xSearch(token)
     credits = xCredits(token)
   }

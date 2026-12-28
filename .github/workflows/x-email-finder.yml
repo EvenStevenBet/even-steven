@@ -1,6 +1,7 @@
 name: X email finder
 # For each account in "ES - X Candidates" (and its "Email accounts" tab), reads the site in the X bio and writes the
-# address it publishes to the "Emails" tab. Read-only on X, sends nothing. $3 X spend cap per run.
+# address it publishes to the "Emails" tab. Read-only on X, sends nothing. $1 X spend cap a day, inside the monthly
+# cap shared with the lead search.
 # Runs daily and by hand. The log is public: counts only.
 on:
   schedule:
@@ -38,3 +39,4 @@ jobs:
           X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           X_CANDIDATES_SHEET_ID: ${{ vars.X_CANDIDATES_SHEET_ID }}
+          X_SEARCH_SHEET_ID: ${{ vars.X_SEARCH_SHEET_ID }}
