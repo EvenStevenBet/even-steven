@@ -59,6 +59,38 @@
     {
       "query": "\"against the spread\" NFL my -has:links",
       "group": "sports models"
+    },
+    {
+      "query": "(\"limited me\" OR \"got limited\" OR \"limited my account\") (draftkings OR fanduel OR sportsbook) -has:links",
+      "group": "limited bettors"
+    },
+    {
+      "query": "(juice OR vig) (sportsbook OR betting) -has:links",
+      "group": "juice"
+    },
+    {
+      "query": "(novig OR prophetx OR sporttrade) (bet OR odds OR spread) -has:links",
+      "group": "exchange users"
+    },
+    {
+      "query": "(kalshi OR polymarket) NFL spread -has:links",
+      "group": "exchange users"
+    },
+    {
+      "query": "\"my picks\" (CFB OR \"college football\") spread -has:links",
+      "group": "pickers"
+    },
+    {
+      "query": "\"my picks\" NBA spread -has:links",
+      "group": "pickers"
+    },
+    {
+      "query": "\"my record\" units NFL -has:links",
+      "group": "pickers"
+    },
+    {
+      "query": "\"against the spread\" \"this season\" -has:links",
+      "group": "pickers"
     }
   ],
   "excludeRetweets": true,

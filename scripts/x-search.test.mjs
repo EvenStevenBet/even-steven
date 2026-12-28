@@ -68,7 +68,8 @@ test('SAFETY: post text is never sent anywhere: no model SDK, process runner, ev
 test('the shipped config is valid: caps, about 12 seeds, retweets and replies excluded', () => {
   const cfg = validateConfig(JSON.parse(read('data/x-search-queries.json')))
   assert.deepEqual([cfg.earlyDailyCapUsd, cfg.earlyDays, cfg.earlyIntervalMinutes, cfg.dailyCapUsd, cfg.monthlyCapUsd], [10, 14, 180, 3, 60])
-  assert.equal(cfg.seedQueries.length, 15)
+  assert.equal(cfg.seedQueries.length, 23)
+  assert.deepEqual(['limited bettors', 'juice', 'exchange users', 'pickers'].map(g => cfg.seedQueries.filter(s => s.group === g).length), [1, 1, 2, 4])
   assert.equal(cfg.seedQueries.filter(s => s.group === 'sports models').length, 7)
   for (const s of cfg.seedQueries) assert.match(buildQuery(s.query, cfg), /-is:retweet -is:reply lang:en$/)
 })
