@@ -5,7 +5,9 @@ about a day later. Each new handle gets one row, with no post text, in "ES - X C
 
 - Code: `scripts/x-search.mjs` (job), `scripts/x-search-client.mjs` (the only file that talks to X: two GET endpoints,
   recent search and credit balance, app-only Bearer Token).
-- Queries: the "Queries" tab of "ES - X Candidates" (query, group, active), seeded once from `data/x-search-queries.json`.
+- Queries: the "Queries" tab of "ES - X Candidates" (query, group, active), Each live run appends, as active, any seed query from
+  `data/x-search-queries.json` that the tab lacks. Existing rows are never changed. To stop a seed query, set it to "no";
+  a deleted or reworded one is added again.
 - Caps and phases: `data/x-search-queries.json` (reviewed by PR).
 - Workflow: `.github/workflows/x-search.yml`.
 - Not part of this job: replies, DMs, any posting or user-context X token, any model or agent, wallet lookups.
@@ -24,7 +26,7 @@ X app description: "contacting people individually by hand, not automated. The a
 
 ## Schedule and caps
 
-The cron ticks every 20 minutes and the script decides whether a search is due. For 4 days from the first scheduled run:
+The cron ticks every 20 minutes and the script decides whether a search is due. For 14 days from the first scheduled run:
 every 3 hours, $10 a day. After that: once a UTC day, $3 a day. Monthly (calendar, UTC): $60. X-side spending limit: $70,
 auto-recharge off. GitHub drops and delays cron ticks, so runs can be further apart than planned.
 

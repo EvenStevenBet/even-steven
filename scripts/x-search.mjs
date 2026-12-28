@@ -137,6 +137,13 @@ export function applyEnv(cfg, env) {
   return out
 }
 
+/** Pure. Queries tab rows for the seeds whose text is in no row yet. A row set to "no" counts as present. */
+export function missingSeeds(rows, seedQueries) {
+  const norm = q => String(q ?? '').trim().toLowerCase()
+  const have = new Set(rows.map(r => norm(r[0])))
+  return seedQueries.filter(s => !have.has(norm(s.query))).map(s => [s.query, s.group, 'yes'])
+}
+
 // ── Cell safety and rows ─────────────────────────────────────────────────────
 
 /** Pure. Text for a RAW cell: control chars dropped; a leading = + - @ (also after spaces/tabs) gets a single quote in front. */
@@ -519,9 +526,11 @@ export async function googleCandidates({ sa, sheetId, seedQueries }) {
     }
   }
   await ensureTab(CANDIDATES_TAB, { header: CANDIDATE_COLUMNS })
-  const newQueries = !tabs.has(QUERIES_TAB)
   await ensureTab(QUERIES_TAB)
-  if (newQueries) await put(QUERIES_TAB, 'A1', [QUERY_COLUMNS, ...seedQueries.map(q => [q.query, q.group, 'yes'])])
+  // Every run adds the seeds the tab lacks, below what is there. Existing rows are never written.
+  const queryRows = (await get(QUERIES_TAB, 'A1:C')).values ?? []
+  const missing = missingSeeds(queryRows, seedQueries)
+  if (missing.length) await (queryRows.length === 0 ? put(QUERIES_TAB, 'A1', [QUERY_COLUMNS, ...missing]) : append(QUERIES_TAB, missing))
 
   return {
     async loadQueryRows() { return (await get(QUERIES_TAB, 'A2:C')).values ?? [] },

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { xCredits, xSearch } from './x-search-client.mjs'
-import { applyEnv, buildQuery, cell, estimateMicro, expiredTabs, fixtureSearch, googleStore, memoryStore, planRequest, processResponse, requireSecrets, runJob, validateConfig, toMicro, googleCandidates, memoryCandidates, planCandidates, queryProblem, selectQueries, usableSinceId } from './x-search.mjs'
+import { applyEnv, buildQuery, cell, estimateMicro, expiredTabs, fixtureSearch, googleStore, memoryStore, planRequest, processResponse, requireSecrets, runJob, validateConfig, toMicro, googleCandidates, memoryCandidates, planCandidates, queryProblem, selectQueries, usableSinceId, missingSeeds } from './x-search.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..')
@@ -67,8 +67,9 @@ test('SAFETY: post text is never sent anywhere: no model SDK, process runner, ev
 
 test('the shipped config is valid: caps, about 12 seeds, retweets and replies excluded', () => {
   const cfg = validateConfig(JSON.parse(read('data/x-search-queries.json')))
-  assert.deepEqual([cfg.earlyDailyCapUsd, cfg.earlyDays, cfg.earlyIntervalMinutes, cfg.dailyCapUsd, cfg.monthlyCapUsd], [10, 4, 180, 3, 60])
-  assert.equal(cfg.seedQueries.length, 12)
+  assert.deepEqual([cfg.earlyDailyCapUsd, cfg.earlyDays, cfg.earlyIntervalMinutes, cfg.dailyCapUsd, cfg.monthlyCapUsd], [10, 14, 180, 3, 60])
+  assert.equal(cfg.seedQueries.length, 15)
+  assert.equal(cfg.seedQueries.filter(s => s.group === 'sports models').length, 7)
   for (const s of cfg.seedQueries) assert.match(buildQuery(s.query, cfg), /-is:retweet -is:reply lang:en$/)
 })
 
@@ -428,6 +429,36 @@ test('Google candidates: only column G of an old row is written, and nothing is 
   assert.match(writes[0].url, /'Candidates'!G2\?valueInputOption=RAW/)
 })
 
+test('a run appends only the seed queries the Queries tab lacks, and writes no existing row', async () => {
+  const seeds = [{ query: 'my bot', group: 'a' }, { query: '"my picks" NFL', group: 'b' }, { query: 'new one', group: 'b' }]
+  const header = ['query', 'group', 'active']
+  assert.deepEqual(missingSeeds([header, ['My Bot ', 'x', 'no'], ['"my picks" NFL', 'b', 'yes']], seeds), [['new one', 'b', 'yes']])
+
+  const origFetch = globalThis.fetch
+  const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const sa = { client_email: 'sa@example.iam', private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }) }
+  const writesFor = async rows => {
+    const writes = []
+    globalThis.fetch = async (url, init = {}) => {
+      const u = decodeURIComponent(String(url)), method = init.method ?? 'GET'
+      const json = o => ({ ok: true, status: 200, json: async () => o, text: async () => JSON.stringify(o) })
+      if (u.includes('oauth2.googleapis.com')) return json({ access_token: 'g' })
+      if (u.includes('fields=sheets.properties')) return json({ sheets: [{ properties: { sheetId: 1, title: 'Candidates' } }, { properties: { sheetId: 2, title: 'Queries' } }] })
+      if (method !== 'GET') writes.push({ url: u, method, values: JSON.parse(init.body).values })
+      return json(u.includes("'Queries'!A1:C") ? { values: rows } : {})
+    }
+    await googleCandidates({ sa, sheetId: 'abcdefghijklmnopqrstuvwxyz', seedQueries: seeds })
+    return writes
+  }
+  try {
+    const writes = await writesFor([header, ['my bot', 'a', 'no']])
+    assert.equal(writes.length, 1)
+    assert.match(writes[0].url, /'Queries'!A1:append\?valueInputOption=RAW&insertDataOption=INSERT_ROWS/)
+    assert.deepEqual(writes[0].values, [['"my picks" NFL', 'b', 'yes'], ['new one', 'b', 'yes']])
+    assert.deepEqual(await writesFor([header, ...seeds.map(s => [s.query, s.group, 'no'])]), [])
+  } finally { globalThis.fetch = origFetch }
+})
+
 test('daily and monthly caps stop the job, counting actual cost when it is higher than the computed price', async () => {
   let calls = 0
   const search = async () => { calls++; return { data: [] } }
@@ -461,7 +492,7 @@ test('fail closed: unreadable balance, no credits, or a refused call, with no re
   await assert.rejects(xCredits('t', async () => ({ ok: true, json: async () => ({ data: {} }) }))(), /total_balance/)
 })
 
-test('schedule: every 3 hours at $10 for four days, then once a day at $3', async () => {
+test('schedule: every 3 hours at $10 for fourteen days, then once a day at $3', async () => {
   const cfg = validateConfig(JSON.parse(read('data/x-search-queries.json')))
   const at = async (iso, meta) => {
     const store = memoryStore({ meta: new Map(meta) })
@@ -473,7 +504,7 @@ test('schedule: every 3 hours at $10 for four days, then once a day at $3', asyn
   assert.equal(first.store.state.meta.get('firstScheduledDate'), '2026-12-22')
   const started = [['firstScheduledDate', '2026-12-22']]
   assert.equal((await at('2026-12-23T08:00:00Z', [...started, ['lastSearchAt', '2026-12-23T06:00:00Z']])).r.skipped, 'not due yet')
-  assert.equal((await at('2026-12-25T09:00:00Z', [...started, ['lastSearchAt', '2026-12-25T06:00:00Z']])).s.dailyCapUsd, 10)
-  assert.equal((await at('2026-12-26T00:10:00Z', started)).s.dailyCapUsd, 3)
-  assert.equal((await at('2026-12-26T15:00:00Z', [...started, ['lastSearchAt', '2026-12-26T00:10:00Z']])).r.skipped, 'already searched today')
+  assert.equal((await at('2027-01-04T09:00:00Z', [...started, ['lastSearchAt', '2027-01-04T06:00:00Z']])).s.dailyCapUsd, 10)
+  assert.equal((await at('2027-01-05T00:10:00Z', started)).s.dailyCapUsd, 3)
+  assert.equal((await at('2027-01-05T15:00:00Z', [...started, ['lastSearchAt', '2027-01-05T00:10:00Z']])).r.skipped, 'already searched today')
 })
