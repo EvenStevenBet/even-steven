@@ -7,7 +7,7 @@ name: X lead search
 #   - a manual run is a dry run (fixture, no X call, no Google call) unless dry_run is unticked
 #   - a manual live run is limited to max_queries / max_posts_per_query / run_cap_usd (default 3, 10, $0.50)
 # GitHub's cron fires late or not at all, so it ticks often and the script decides whether a search is due:
-# every 3 hours for the first 4 days, then once a day. A tick that is not due only deletes expired post text.
+# every 3 hours for the first 14 days, then once a day. A tick that is not due only deletes expired post text.
 on:
   schedule:
     - cron: '7,27,47 * * * *'
