@@ -20,6 +20,7 @@
 // Cost: $0.005 per post read, $0.010 per user read (docs.x.com pricing). Each request is sized so that, even if every
 // post brought a distinct user, the request cannot take the day or month past its cap. Actual spend is the drop in the
 // X credit balance; the caps count the higher of that and the computed (deduplicated) price, read back from "_runs".
+// The balance is read before the run, every tenth billed query and at the end (the endpoint is rate limited).
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -40,6 +41,7 @@ export const PRICE_POST_MICRO = 5_000   // $0.005
 export const PRICE_USER_MICRO = 10_000  // $0.010
 const SEEN_DAYS = 8 // X recent search reaches back 7 days; older ids can never be returned again
 const MAX_QUERIES = 35
+const BALANCE_EVERY = 10
 const MAX_QUERY_LEN = 400   // the config text; the composed query must also fit X's 512-char limit
 const MAX_COMPOSED_LEN = 512
 const KNOWN_KEYS = new Set(['seedQueries', 'excludeRetweets', 'excludeReplies', 'lang', 'maxPostsPerQuery', 'dailyCapUsd', 'earlyDailyCapUsd', 'earlyDays', 'earlyIntervalMinutes', 'monthlyCapUsd'])
@@ -278,7 +280,7 @@ export async function runJob({ cfg, search, credits, store, cands, date, mode, t
   const billedPosts = new Set([...seenDays].filter(([, d]) => d === today).map(([id]) => id))
   const billedUsers = new Set([...users].filter(([, d]) => d === today).map(([id]) => id))
   const rows = [], found = [], yields = []
-  let posts = 0, userReads = 0, computed = 0, actual = null, queriesRun = 0, queriesConfigured = 0, newHandles = 0, updatedHandles = 0
+  let posts = 0, userReads = 0, computed = 0, actual = null, queriesRun = 0, billedQueries = 0, queriesConfigured = 0, newHandles = 0, updatedHandles = 0
   let stop = 'done', error = null, before = null
   const spent = () => Math.max(computed, actual ?? 0)
   const readBalance = async () => {
@@ -323,11 +325,20 @@ export async function runJob({ cfg, search, credits, store, cands, date, mode, t
       posts += r.posts; userReads += r.users
       const nid = maxId(since.get(key), r.newestId)
       if (nid) newSince.set(key, nid)
-      try { actual = Math.max(0, before - await readBalance()) } catch (e) { stop = 'cost unreadable'; error = e; break }
+      // X rate-limits the balance endpoint, so it is read every tenth billed query, not after each one. The caps still
+      // hold in between: every request is sized by its worst-case price.
+      if (r.posts + r.users > 0 && ++billedQueries % BALANCE_EVERY === 0) {
+        try { actual = Math.max(0, before - await readBalance()) } catch (e) { stop = 'cost unreadable'; error = e; break }
+      }
       // Over-run guard: X returned more than we asked for. Record it and stop.
       if (r.posts > n) { stop = 'X returned more posts than requested'; error = new Error(stop); break }
     }
   } catch (err) { error = err; if (stop === 'done') stop = 'error' }
+
+  // The actual cost of the whole run. If this read fails, the computed price stands and "actual" stays blank.
+  if (queriesRun > 0 && stop !== 'cost unreadable') {
+    try { actual = Math.max(0, before - await readBalance()) } catch { actual = null }
+  }
 
   // Keep what was paid for, even when a later step failed.
   try {
