@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { xCredits, xSearch } from './x-search-client.mjs'
-import { applyEnv, buildQuery, cell, estimateMicro, expiredTabs, fixtureSearch, googleStore, memoryStore, planRequest, processResponse, requireSecrets, runJob, validateConfig, toMicro, googleCandidates, memoryCandidates, planCandidates, queryProblem, selectQueries, usableSinceId, missingSeeds } from './x-search.mjs'
+import { applyEnv, buildQuery, cell, estimateMicro, expiredTabs, fixtureSearch, googleStore, memoryStore, planRequest, processResponse, requireSecrets, runJob, validateConfig, toMicro, googleCandidates, memoryCandidates, planCandidates, queryProblem, selectQueries, usableSinceId, missingSeeds, trackerHandles } from './x-search.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..')
@@ -23,20 +23,20 @@ const jobFiles = ['scripts/x-search.mjs', 'scripts/x-search-client.mjs', '.githu
 
 // ── Req 1: read-only, app-only, one endpoint ─────────────────────────────────
 
-test('SAFETY: the X client has two read endpoints, no verb override, no signing', () => {
+test('SAFETY: the X client has three read endpoints, no verb override, no signing', () => {
   const src = read('scripts/x-search-client.mjs')
-  assert.deepEqual(src.match(/\/2\/[A-Za-z0-9_/]+/g), ['/2/tweets/search/recent', '/2/usage/credits'])
+  assert.deepEqual(src.match(/\/2\/[A-Za-z0-9_/]+/g), ['/2/tweets/search/recent', '/2/usage/credits', '/2/users/by'])
   assert.doesNotMatch(src, /method\s*:|\.method|POST|PUT|PATCH|DELETE/)
-  assert.equal((src.match(/fetchFn\(/g) ?? []).length, 2)
+  assert.equal((src.match(/fetchFn\(/g) ?? []).length, 3)
   assert.match(src, /Authorization: `Bearer \$\{token\}`/)
 })
 
 test('SAFETY: no other X endpoint or OAuth user-context signing anywhere in the job', () => {
   for (const f of jobFiles) {
     const src = read(f)
-    for (const m of src.match(/\/2\/[A-Za-z0-9_/]+/g) ?? []) assert.ok(['/2/tweets/search/recent', '/2/usage/credits'].includes(m), `${f}: ${m}`)
+    for (const m of src.match(/\/2\/[A-Za-z0-9_/]+/g) ?? []) assert.ok(['/2/tweets/search/recent', '/2/usage/credits', '/2/users/by'].includes(m), `${f}: ${m}`)
     assert.doesNotMatch(src, /oauth_signature|oauth_consumer_key|oauth_nonce|oauth_token|HMAC-SHA1|createHmac|OAuth\s+oauth/i, f)
-    assert.doesNotMatch(src, /X_ACCESS_TOKEN|X_API_KEY|X_API_SECRET|X_CONSUMER|ACCESS_TOKEN_SECRET|X_READ_BEARER|\/2\/(users|dm|lists|likes|compliance|spaces)|\/1\.1\//i, f)
+    assert.doesNotMatch(src, /X_ACCESS_TOKEN|X_API_KEY|X_API_SECRET|X_CONSUMER|ACCESS_TOKEN_SECRET|X_READ_BEARER|\/2\/(users(?!\/by\b)|dm|lists|likes|compliance|spaces)|\/1\.1\//i, f)
   }
   const hosts = new Set(read('scripts/x-search.mjs').concat(read('scripts/x-search-client.mjs')).match(/https?:\/\/[^\s'"`/$]+/g).map(h => h.replace(/^https?:\/\//, '')))
   for (const h of hosts) assert.ok(['api.x.com', 'x.com', 'oauth2.googleapis.com', 'sheets.googleapis.com', 'www.googleapis.com'].includes(h), `unexpected host ${h}`)
@@ -68,7 +68,7 @@ test('SAFETY: post text is never sent anywhere: no model SDK, process runner, ev
 test('the shipped config is valid: caps, about 12 seeds, retweets and replies excluded', () => {
   const cfg = validateConfig(JSON.parse(read('data/x-search-queries.json')))
   assert.deepEqual([cfg.earlyDailyCapUsd, cfg.earlyDays, cfg.earlyIntervalMinutes, cfg.dailyCapUsd, cfg.monthlyCapUsd], [10, 14, 180, 3, 60])
-  assert.equal(cfg.seedQueries.length, 23)
+  assert.equal(cfg.seedQueries.length, 29)
   assert.deepEqual(['limited bettors', 'juice', 'exchange users', 'pickers'].map(g => cfg.seedQueries.filter(s => s.group === g).length), [1, 1, 2, 4])
   assert.equal(cfg.seedQueries.filter(s => s.group === 'sports models').length, 7)
   for (const s of cfg.seedQueries) assert.match(buildQuery(s.query, cfg), /-is:retweet -is:reply lang:en$/)
@@ -85,15 +85,15 @@ test('config validation: unknown keys, bad caps, bad seeds', () => {
   assert.throws(() => validateConfig({ ...ok, maxPostsPerQuery: 5 }))
 })
 
-test('a query with a URL, wallet, person or command is ignored; inactive rows and the 26th are too', () => {
+test('a query with a URL, wallet, person or command is ignored; inactive rows and the 36th are too', () => {
   for (const bad of ['https://x.com/a bot', 'see evil.com', '0xabc123def456 bot', 'vitalik.eth bot', 'from:someone bot', '@someone bot', 'to:bob model',
     'rm -rf / bot', '/post hello', '$(id) bot', 'my bot; curl', 'bot -is:verified', 'url:polymarket bot', '"open quote bot', '(bot', 'my bot\nnext']) {
     assert.ok(queryProblem(bad), bad)
   }
   for (const good of ['my polymarket bot', '"I built" kalshi bot -has:links', '("my" OR "I built") (NFL OR NBA) model']) assert.equal(queryProblem(good), null, good)
-  const rows = [['my bot', 'g', 'yes'], ['@bob bot', 'g', 'yes'], ['my model', 'g', 'no'], ...Array.from({ length: 30 }, (_, i) => [`model number ${i}`, 'g', 'yes'])]
+  const rows = [['my bot', 'g', 'yes'], ['@bob bot', 'g', 'yes'], ['my model', 'g', 'no'], ...Array.from({ length: 40 }, (_, i) => [`model number ${i}`, 'g', 'yes'])]
   const r = selectQueries(rows, baseCfg())
-  assert.equal(r.queries.length, 25)
+  assert.equal(r.queries.length, 35)
   assert.equal(r.ignored[0].row, 3)
   assert.ok(!r.queries.some(x => x.query === 'my model' || x.query.includes('@')))
 })
@@ -380,8 +380,9 @@ test('SAFETY: the X request asks for no location or profile fields beyond what t
   assert.match(src, /'tweet\.fields': 'created_at,author_id,referenced_tweets'/)
   assert.match(src, /'user\.fields': 'username'/)
   assert.match(src, /expansions: 'author_id'/)
-  const code = src.split('\n').filter(l => !l.trim().startsWith('//')).join('\n')
+  const code = src.split('/** Public profiles')[0].split('\n').filter(l => !l.trim().startsWith('//')).join('\n')
   assert.doesNotMatch(code, /geo|place|location|public_metrics|description|entities|profile/i)
+  assert.match(src, /'user\.fields': 'url,entities' \}/) // the email finder's lookup: bio links, nothing else
 })
 
 // ── Candidates, caps and actual cost ─────────────────────────────────────────
@@ -458,6 +459,21 @@ test('a run appends only the seed queries the Queries tab lacks, and writes no e
     assert.deepEqual(writes[0].values, [['"my picks" NFL', 'b', 'yes'], ['new one', 'b', 'yes']])
     assert.deepEqual(await writesFor([header, ...seeds.map(s => [s.query, s.group, 'no'])]), [])
   } finally { globalThis.fetch = origFetch }
+})
+
+test('tracker handles and DFS accounts are never listed as candidates', async () => {
+  const known = trackerHandles([[['ID', 'Handle', 'contact channel'], ['L1', '@Alice_Bets', 'X @predmkt (site); mail a@b.com'], ['L2', 'x', 'https://x.com/Carol/status/1']]])
+  assert.deepEqual([...known].sort(), ['alice_bets', 'carol', 'predmkt', 'x'])
+  const body = { data: [{ id: '1', author_id: 'a', text: 'my PrizePicks slip' }, { id: '2', author_id: 'b', text: 'my picks' }], includes: { users: [{ id: 'a', username: 'dfsfan' }, { id: 'b', username: 'bettor' }] } }
+  assert.deepEqual(processResponse('q', body, new Set()).found.map(f => f.handle), ['bettor'])
+  const cands = Object.assign(memoryCandidates(QROWS), { loadKnown: async () => new Set(['bettor']) })
+  await quiet(() => run({ cfg: baseCfg(), search: async () => body, store: memoryStore(), cands, date: '2026-12-28', mode: 'live' }))
+  assert.equal(cands.rows.length, 0)
+  let asked = 0
+  cands.loadKnown = async () => { throw new Error('not shared') }
+  const { r } = await quiet(() => run({ cfg: baseCfg(), search: async () => { asked++; return body }, store: memoryStore(), cands, date: '2026-12-28', mode: 'live' }))
+  assert.equal(asked, 0)
+  assert.match(r.error.message, /not shared/)
 })
 
 test('daily and monthly caps stop the job, counting actual cost when it is higher than the computed price', async () => {

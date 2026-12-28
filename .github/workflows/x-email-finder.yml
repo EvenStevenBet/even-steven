@@ -1,0 +1,40 @@
+name: X email finder
+# For each account in "ES - X Candidates" (and its "Email accounts" tab), reads the site in the X bio and writes the
+# address it publishes to the "Emails" tab. Read-only on X, sends nothing. $3 X spend cap per run.
+# Runs daily and by hand. The log is public: counts only.
+on:
+  schedule:
+    - cron: '23 15 * * *'
+  workflow_dispatch:
+    inputs:
+      add_handles:
+        description: 'Handles to add to the "Email accounts" tab, space separated'
+        type: string
+        default: ''
+      exclude_handles:
+        description: 'Handles never to look up, space separated'
+        type: string
+        default: ''
+
+concurrency:
+  group: x-email-finder
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  find:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '20'
+      - run: node --test scripts/x-email-finder.test.mjs
+      - run: node scripts/x-email-finder.mjs
+        env:
+          X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          X_CANDIDATES_SHEET_ID: ${{ vars.X_CANDIDATES_SHEET_ID }}
