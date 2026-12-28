@@ -53,6 +53,7 @@ jobs:
           GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
           X_SEARCH_SHEET_ID: ${{ vars.X_SEARCH_SHEET_ID }}
           X_CANDIDATES_SHEET_ID: ${{ vars.X_CANDIDATES_SHEET_ID }}
+          X_TRACKER_SHEET_ID: ${{ vars.X_TRACKER_SHEET_ID }}
           X_SEARCH_MAX_QUERIES: ${{ github.event_name == 'workflow_dispatch' && inputs.max_queries || '' }}
           X_SEARCH_MAX_POSTS_PER_QUERY: ${{ github.event_name == 'workflow_dispatch' && inputs.max_posts_per_query || '' }}
           X_SEARCH_RUN_CAP_USD: ${{ github.event_name == 'workflow_dispatch' && inputs.run_cap_usd || '' }}

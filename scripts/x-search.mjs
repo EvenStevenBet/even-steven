@@ -10,6 +10,7 @@
 //   X_SEARCH_SHEET_ID             id of the "ES - X Search" spreadsheet (repository variable). Live runs only.
 //   X_CANDIDATES_SHEET_ID         id of the "ES - X Candidates" spreadsheet (repository variable). Live runs only.
 //   GITHUB_EVENT_NAME             "schedule" turns on the phase plan and the pacing gate (set by GitHub).
+//   X_TRACKER_SHEET_ID            optional: handles in this sheet are never listed as candidates.
 //   X_SEARCH_RUN_CAP_USD          extra ceiling for one run (the first live run).
 //   DRY_RUN=true                  run against scripts/fixtures/x-search-fixture.json: no X call, no Google call.
 //   X_SEARCH_DAILY_CAP_USD / X_SEARCH_MONTHLY_CAP_USD   can only tighten the caps in the config file
@@ -38,7 +39,7 @@ export const MICRO = 1_000_000
 export const PRICE_POST_MICRO = 5_000   // $0.005
 export const PRICE_USER_MICRO = 10_000  // $0.010
 const SEEN_DAYS = 8 // X recent search reaches back 7 days; older ids can never be returned again
-const MAX_QUERIES = 25
+const MAX_QUERIES = 35
 const MAX_QUERY_LEN = 400   // the config text; the composed query must also fit X's 512-char limit
 const MAX_COMPOSED_LEN = 512
 const KNOWN_KEYS = new Set(['seedQueries', 'excludeRetweets', 'excludeReplies', 'lang', 'maxPostsPerQuery', 'dailyCapUsd', 'earlyDailyCapUsd', 'earlyDays', 'earlyIntervalMinutes', 'monthlyCapUsd'])
@@ -69,7 +70,7 @@ export function queryProblem(q) {
   return null
 }
 
-/** Pure. Queries tab rows → { queries: [{query, group}], ignored: [{row, reason}] }. Active rows only, at most 25. */
+/** Pure. Queries tab rows → { queries: [{query, group}], ignored: [{row, reason}] }. Active rows only, at most 35. */
 export function selectQueries(rows, cfg) {
   const queries = [], ignored = [], seen = new Set()
   rows.forEach(([query, group, active], i) => {
@@ -153,6 +154,23 @@ export function cell(value) {
   return s
 }
 
+// DFS and pick'em-app accounts are not listed as candidates. Judged from the handle and the post, in memory only.
+const DFS = /prize\s?picks|underdog\s?fantasy|@underdog\b|\bdfs\b|parlayplay|sleeper\s?picks|\bpick6\b/i
+
+/** Pure. X handles the tracker already holds: x.com links, @mentions, and any column headed "handle". Lower case. */
+export function trackerHandles(tables) {
+  const out = new Set()
+  for (const rows of tables) {
+    const columns = (rows[0] ?? []).flatMap((h, i) => (/handle/i.test(String(h)) ? [i] : []))
+    rows.forEach((row, n) => row.forEach((value, i) => {
+      const text = String(value ?? '')
+      for (const m of text.matchAll(/(?:\b(?:x|twitter)\.com\/|(?:^|[\s(\/:;,])@)([A-Za-z0-9_]{1,15})(?![A-Za-z0-9_.])/g)) out.add(m[1].toLowerCase())
+      if (n > 0 && columns.includes(i) && /^@?[A-Za-z0-9_]{1,15}$/.test(text.trim())) out.add(text.trim().replace(/^@/, '').toLowerCase())
+    }))
+  }
+  return out
+}
+
 /** Pure. X search response → { rows, newestId, posts, users }. Skips ids already seen; adds new ids to `seen`. */
 export function processResponse(query, body, seen, { excludeRetweets = true } = {}) {
   const users = new Map((body.includes?.users ?? []).map(u => [u.id, u]))
@@ -168,7 +186,7 @@ export function processResponse(query, body, seen, { excludeRetweets = true } = 
     const link = handle ? `https://x.com/${handle}/status/${t.id}` : `https://x.com/i/status/${t.id}`
     rows.push([cell(handle), link, cell(t.text), cell(t.created_at ?? ''), cell(query)])
     // A candidate carries no post text.
-    if (handle) found.push({ handle, userId: /^[A-Za-z0-9]{1,25}$/.test(String(t.author_id)) ? String(t.author_id) : '', link })
+    if (handle && !DFS.test(`${handle} ${t.text}`)) found.push({ handle, userId: /^[A-Za-z0-9]{1,25}$/.test(String(t.author_id)) ? String(t.author_id) : '', link })
   }
   return { rows, found, newestId: body.meta?.newest_id ? String(body.meta.newest_id) : null, posts: (body.data ?? []).length, users: (body.includes?.users ?? []).length }
 }
@@ -270,6 +288,8 @@ export async function runJob({ cfg, search, credits, store, cands, date, mode, t
   }
 
   try {
+    // Read before anything is bought: if the tracker cannot be read, nothing is listed and nothing is spent.
+    const known = (await cands.loadKnown?.()) ?? new Set()
     const { queries: all, ignored } = selectQueries(await cands.loadQueryRows(), cfg)
     if (ignored.length) log({ event: 'queries ignored', ignored })
     const queries = all.slice(0, cfg.maxQueries ?? MAX_QUERIES)
@@ -298,7 +318,7 @@ export async function runJob({ cfg, search, credits, store, cands, date, mode, t
       for (const u of body.includes?.users ?? []) if (!billedUsers.has(String(u.id))) { billedUsers.add(String(u.id)); users.set(String(u.id), today); computed += PRICE_USER_MICRO }
       const r = processResponse(query, body, seen, cfg)
       rows.push(...r.rows)
-      found.push(...r.found.map(f => ({ ...f, query, group })))
+      found.push(...r.found.filter(f => !known.has(f.handle.toLowerCase())).map(f => ({ ...f, query, group })))
       yields.push({ query, n: r.rows.length })
       posts += r.posts; userReads += r.users
       const nid = maxId(since.get(key), r.newestId)
@@ -436,7 +456,7 @@ async function accessToken(sa) {
   return (await res.json()).access_token
 }
 
-async function sheetClient({ sa, sheetId }) {
+export async function sheetClient({ sa, sheetId }) {
   const token = await accessToken(sa)
   const base = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}`
   const rng = (tab, a1) => encodeURIComponent(`'${tab}'!${a1}`)
@@ -514,7 +534,7 @@ export async function googleStore({ sa, sheetId }) {
   }
 }
 
-export async function googleCandidates({ sa, sheetId, seedQueries }) {
+export async function googleCandidates({ sa, sheetId, seedQueries, trackerId }) {
   const { base, token, put, append, get, tabs, ensureTab } = await sheetClient({ sa, sheetId })
   // A sheet made from a header-only file has one tab under another name: rename it rather than add a second.
   if (!tabs.has(CANDIDATES_TAB) && tabs.size === 1) {
@@ -533,6 +553,13 @@ export async function googleCandidates({ sa, sheetId, seedQueries }) {
   if (missing.length) await (queryRows.length === 0 ? put(QUERIES_TAB, 'A1', [QUERY_COLUMNS, ...missing]) : append(QUERIES_TAB, missing))
 
   return {
+    async loadKnown() {
+      if (!trackerId) return new Set()
+      const tracker = await sheetClient({ sa, sheetId: trackerId })
+      const tables = []
+      for (const title of tracker.tabs.keys()) tables.push((await tracker.get(title, 'A1:Z')).values ?? [])
+      return trackerHandles(tables)
+    },
     async loadQueryRows() { return (await get(QUERIES_TAB, 'A2:C')).values ?? [] },
     async upsert(found, date) {
       // Read right before writing: Scout may have sorted or filled rows since the run began.
@@ -578,7 +605,7 @@ async function main() {
   } else {
     const { token, sa, sheetId, candidatesId } = requireSecrets(process.env)
     store = await googleStore({ sa, sheetId })
-    cands = await googleCandidates({ sa, sheetId: candidatesId, seedQueries: cfg.seedQueries })
+    cands = await googleCandidates({ sa, sheetId: candidatesId, seedQueries: cfg.seedQueries, trackerId: process.env.X_TRACKER_SHEET_ID?.trim() })
     search = xSearch(token)
     credits = xCredits(token)
   }

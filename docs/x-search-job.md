@@ -35,9 +35,15 @@ read before and after each request. The caps count the higher of actual and comp
 worst case cannot pass a cap. The job stops, with no retry, if the balance cannot be read or is zero; after a 401, 402 or 403
 it makes no more X calls that UTC day. `_runs` is the budget ledger: do not edit or delete it.
 
+## Who is not listed
+
+Accounts whose handle or post mentions PrizePicks, Underdog Fantasy, DFS, ParlayPlay, Sleeper Picks or Pick6. Handles
+already in Candidates are never added twice. With the repository variable `X_TRACKER_SHEET_ID` set, and that sheet shared
+with the service account as Viewer, handles in the tracker are not listed either; if it cannot be read, nothing is bought.
+
 ## Query checks
 
-Active rows only, at most 25. Letters, digits, spaces, quotes, parentheses, colon and hyphen only, which rules out URLs,
+Active rows only, at most 35. Letters, digits, spaces, quotes, parentheses, colon and hyphen only, which rules out URLs,
 @mentions and commands. Also refused: wallet-like strings and any operator except `-is:retweet`, `-is:reply`, `-has:links`,
 `lang:en`. Retweets and replies are always excluded. A refused row is logged by row number and ignored. A person's plain name
 cannot be detected automatically.
@@ -53,3 +59,17 @@ cannot be detected automatically.
   actual USD, new handles, yield by query, error.
 
 The workflow log is public, so it carries counts only: no handles, no post text, no balance.
+
+## Email finder
+
+`scripts/x-email-finder.mjs`, `.github/workflows/x-email-finder.yml`: daily at 15:23 UTC and by hand. $3 X spend cap per
+run ($0.010 per user looked up). Not counted in the search job's $60 monthly cap.
+
+- Accounts: "Candidates" handles plus the "Email accounts" tab (handle, include). `no` = never looked up. The manual inputs
+  `add_handles` and `exclude_handles` write that tab; handle lists are not kept in this public repository.
+- Reads the X bio links, that site and its contact, about, terms and privacy pages, and pages a link-in-bio points to.
+  Obeys robots.txt. No cookies or logins. Social networks and GitHub are never opened.
+- Keeps a personal mailbox or the site's own domain (on a link-in-bio, the creator's business domain). Refuses platform,
+  vendor and GitHub addresses. Nothing is guessed.
+- "Emails" tab: handle, email, page URL, date; one row per handle, including "none found". Delete a row to check it again.
+- The log has counts only.

@@ -61,7 +61,7 @@
       "group": "sports models"
     },
     {
-      "query": "(\"limited me\" OR \"got limited\" OR \"limited my account\") (draftkings OR fanduel OR sportsbook) -has:links",
+      "query": "(\"limited me\" OR \"got limited\" OR \"limited my account\") (draftkings OR fanduel OR caesars OR betmgm OR sportsbook) -has:links",
       "group": "limited bettors"
     },
     {
@@ -91,6 +91,30 @@
     {
       "query": "\"against the spread\" \"this season\" -has:links",
       "group": "pickers"
+    },
+    {
+      "query": "\"prediction market\" \"my bot\"",
+      "group": "prediction mkt bots"
+    },
+    {
+      "query": "\"closing line value\"",
+      "group": "quants"
+    },
+    {
+      "query": "\"line shopping\" NFL",
+      "group": "quants"
+    },
+    {
+      "query": "\"odds api\" python",
+      "group": "quants"
+    },
+    {
+      "query": "(\"SX Bet\" OR Azuro OR \"Overtime Markets\")",
+      "group": "onchain books"
+    },
+    {
+      "query": "\"AI agent\" betting",
+      "group": "agents + sports"
     }
   ],
   "excludeRetweets": true,

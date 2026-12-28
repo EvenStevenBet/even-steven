@@ -1,9 +1,10 @@
-// The ONLY place this job talks to X. Two read endpoints (search, credit balance), one verb, app-only Bearer Token.
+// The ONLY place this job talks to X. Three read endpoints (search, credit balance, user lookup), one verb, app-only Bearer Token.
 // No posting, replying, following, liking, messaging or DM reading; no user-context (OAuth 1.0a / OAuth 2 user) token.
 // scripts/x-search.test.mjs fails if this file gains another endpoint, another verb, or any signing code.
 
 const SEARCH_URL = 'https://api.x.com/2/tweets/search/recent'
 const CREDITS_URL = 'https://api.x.com/2/usage/credits'
+const USERS_URL = 'https://api.x.com/2/users/by'
 
 export function xSearch(token, fetchFn = fetch) {
   return async ({ query, maxResults, sinceId }) => {
@@ -32,5 +33,16 @@ export function xCredits(token, fetchFn = fetch) {
     const n = (await res.json())?.data?.total_balance
     if (typeof n !== 'number' || !Number.isFinite(n)) throw new Error('X credit balance response has no total_balance')
     return n
+  }
+}
+
+/** Public profiles for up to 100 usernames: the website and bio links the email finder reads. */
+export function xUsers(token, fetchFn = fetch) {
+  return async usernames => {
+    const u = new URL(USERS_URL)
+    u.search = new URLSearchParams({ usernames: usernames.join(','), 'user.fields': 'url,entities' })
+    const res = await fetchFn(u, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) })
+    if (!res.ok) throw new Error(`X user lookup answered ${res.status}`)
+    return res.json()
   }
 }
