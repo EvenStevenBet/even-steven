@@ -1,9 +1,9 @@
 {
-  "updatedAt": "2026-11-09T06:02:03.590Z",
+  "updatedAt": "2026-12-30T07:48:43.531Z",
   "pointsPerUsdc": 100,
   "refPointsPerUsdc": 50,
   "factory": "0x5906370b9831728ec523b647137a1bbf0ab45390",
-  "markets": 12,
+  "markets": 13,
   "bets": 25,
   "addresses": [
     {
