@@ -19,22 +19,22 @@ const idAt = ms => String((BigInt(ms) - 1288834974657n) << 22n)
 const QROWS = [['"polymarket bot"', 'a', 'yes'], ['"kalshi bot"', 'b', 'yes']]
 const credits = async () => 70
 const run = o => runJob({ credits, cands: memoryCandidates(QROWS), ...o })
-const jobFiles = ['scripts/x-search.mjs', 'scripts/x-search-client.mjs', '.github/workflows/x-search.yml', 'data/x-search-queries.json']
+const jobFiles = ['scripts/x-search.mjs', 'scripts/x-search-backfill.mjs', 'scripts/x-search-client.mjs', '.github/workflows/x-search.yml', 'data/x-search-queries.json']
 
 // ── Req 1: read-only, app-only, one endpoint ─────────────────────────────────
 
-test('SAFETY: the X client has three read endpoints, no verb override, no signing', () => {
+test('SAFETY: the X client has four read endpoints, no verb override, no signing', () => {
   const src = read('scripts/x-search-client.mjs')
-  assert.deepEqual(src.match(/\/2\/[A-Za-z0-9_/]+/g), ['/2/tweets/search/recent', '/2/usage/credits', '/2/users/by'])
+  assert.deepEqual(src.match(/\/2\/[A-Za-z0-9_/]+/g), ['/2/tweets/search/recent', '/2/tweets/search/all', '/2/usage/credits', '/2/users/by'])
   assert.doesNotMatch(src, /method\s*:|\.method|POST|PUT|PATCH|DELETE/)
-  assert.equal((src.match(/fetchFn\(/g) ?? []).length, 3)
+  assert.equal((src.match(/fetchFn\(/g) ?? []).length, 4)
   assert.match(src, /Authorization: `Bearer \$\{token\}`/)
 })
 
 test('SAFETY: no other X endpoint or OAuth user-context signing anywhere in the job', () => {
   for (const f of jobFiles) {
     const src = read(f)
-    for (const m of src.match(/\/2\/[A-Za-z0-9_/]+/g) ?? []) assert.ok(['/2/tweets/search/recent', '/2/usage/credits', '/2/users/by'].includes(m), `${f}: ${m}`)
+    for (const m of src.match(/\/2\/[A-Za-z0-9_/]+/g) ?? []) assert.ok(['/2/tweets/search/recent', '/2/usage/credits', '/2/users/by'].includes(m) || (m === '/2/tweets/search/all' && f === 'scripts/x-search-client.mjs'), `${f}: ${m}`)
     assert.doesNotMatch(src, /oauth_signature|oauth_consumer_key|oauth_nonce|oauth_token|HMAC-SHA1|createHmac|OAuth\s+oauth/i, f)
     assert.doesNotMatch(src, /X_ACCESS_TOKEN|X_API_KEY|X_API_SECRET|X_CONSUMER|ACCESS_TOKEN_SECRET|X_READ_BEARER|\/2\/(users(?!\/by\b)|dm|lists|likes|compliance|spaces)|\/1\.1\//i, f)
   }

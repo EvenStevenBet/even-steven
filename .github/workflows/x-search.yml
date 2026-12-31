@@ -29,6 +29,10 @@ on:
         description: 'Spend at most this much in one manual run'
         type: string
         default: '0.50'
+      backfill:
+        description: 'One time: search the last 28 days (full-archive), $15 cap. Needs dry_run unticked'
+        type: boolean
+        default: false
 
 concurrency:
   group: x-search
@@ -45,8 +49,17 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '20'
-      - run: node --test scripts/x-search.test.mjs
-      - run: node scripts/x-search.mjs
+      - run: node --test scripts/x-search.test.mjs scripts/x-search-backfill.test.mjs
+      - if: ${{ inputs.backfill && !inputs.dry_run }}
+        run: node scripts/x-search-backfill.mjs
+        env:
+          X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}
+          GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+          X_SEARCH_SHEET_ID: ${{ vars.X_SEARCH_SHEET_ID }}
+          X_CANDIDATES_SHEET_ID: ${{ vars.X_CANDIDATES_SHEET_ID }}
+          X_TRACKER_SHEET_ID: ${{ vars.X_TRACKER_SHEET_ID }}
+      - if: ${{ !inputs.backfill }}
+        run: node scripts/x-search.mjs
         env:
           DRY_RUN: ${{ ((github.event_name == 'workflow_dispatch' && !inputs.dry_run) || (github.event_name == 'schedule' && vars.X_SEARCH_ENABLED == 'true')) && 'false' || 'true' }}
           X_BEARER_TOKEN: ${{ secrets.X_BEARER_TOKEN }}

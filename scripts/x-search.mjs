@@ -234,9 +234,10 @@ export function planRequest({ perQuery, dailyLeftMicro, monthLeftMicro }) {
 export const estimateMicro = (posts, users) => posts * PRICE_POST_MICRO + users * PRICE_USER_MICRO
 
 export const EMAIL_MODE = 'email'
+export const BACKFILL_MODE = 'backfill'
 
 /**
- * Pure. Spend so far from "_runs" rows. The month counts every row, email finder included; dayMicro is the search's
+ * Pure. Spend so far from "_runs" rows. The month counts every row, email finder and backfill included; dayMicro is the search's
  * day and emailDayMicro the finder's, each with its own daily cap.
  */
 export function sumSpend(rows, date) {
@@ -248,7 +249,7 @@ export function sumSpend(rows, date) {
     if (d.slice(0, 7) === date.slice(0, 7)) monthMicro += toMicro(est)
     if (d !== date) continue
     if (row[2] === EMAIL_MODE) emailDayMicro += toMicro(est)
-    else dayMicro += toMicro(est)
+    else if (row[2] !== BACKFILL_MODE) dayMicro += toMicro(est)
   }
   return { dayMicro, emailDayMicro, monthMicro }
 }
@@ -598,6 +599,7 @@ export async function googleCandidates({ sa, sheetId, seedQueries, retiredQuerie
       return trackerHandles(tables)
     },
     async loadQueryRows() { return (await get(QUERIES_TAB, 'A2:C')).values ?? [] },
+    async loadHandles() { return ((await get(CANDIDATES_TAB, 'A2:A')).values ?? []).map(r => String(r[0] ?? '')) },
     async upsert(found, date) {
       // Read right before writing: Scout may have sorted or filled rows since the run began.
       const r = await get(CANDIDATES_TAB, 'A2:G')
