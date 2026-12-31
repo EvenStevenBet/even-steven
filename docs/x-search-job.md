@@ -47,6 +47,14 @@ with the service account as Viewer, handles in the tracker are not listed either
 `retiredQueries` in `data/x-search-queries.json` lists queries that are never seeded again. The job sets their Queries row
 to "no" on every tick, so setting one back to "yes" in the sheet does not stick: take it off the list first.
 
+## One-time backfill
+
+`scripts/x-search-backfill.mjs`, started by hand with the workflow inputs `backfill` ticked and `dry_run` unticked. Reads
+the last 28 days of each active query from full-archive search (`/2/tweets/search/all`), at most 100 posts a query,
+$15 in all and inside the $60 month. Each query first gets an equal share, then leftover money buys older pages. Same
+filters, dedupe, sheets and 20-hour post-text retention. It refuses to run twice (`_state` meta `backfillDone`). Its
+`_runs` row (mode `backfill`) counts toward the month, not a day. Regular runs stay on recent search.
+
 ## Query checks
 
 Active rows only, at most 35. Letters, digits, spaces, quotes, parentheses, colon and hyphen only, which rules out URLs,
