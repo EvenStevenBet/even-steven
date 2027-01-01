@@ -1,6 +1,6 @@
 # Checks before anything is signed
 
-All of these are enforced in code (`preSignChecks` in scripts/even-steven.mjs) on the exact typed data that is sent to Bankr's `POST /wallet/sign`. Any failure aborts before the signing call, and each one has a failing unit test.
+All of these are enforced in code on the exact typed data that is sent to Bankr's `POST /wallet/sign`. Any failure aborts before the signing call.
 
 | Check | Rule |
 |---|---|
