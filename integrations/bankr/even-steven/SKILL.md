@@ -1,6 +1,7 @@
 ---
 name: even-steven
-description: Bet on sports spreads on Base with Even Steven, a houseless parimutuel protocol, and claim winnings. Use when the user wants to see open Even Steven games, check a line or pool, place a bet on a team's side of the spread, check their bets, or claim a payout. Even Steven never holds your USDC, because the Bankr wallet signs a USDC authorization, Even Steven's relay pays the gas, and USDC moves straight from the wallet to the market. Bankr holds the wallet itself. Bets are 1 to 25 USDC by default.
+description: Bet on sports spreads on Base with Even Steven, a houseless parimutuel protocol, and claim winnings. Use when the user wants to see open Even Steven games, check a line or pool, place a bet on a team's side of the spread, check their bets, or claim a payout. Even Steven never holds your USDC, because the Bankr wallet signs a USDC authorization, Even Steven's relay pays the gas, and USDC moves straight from the wallet to the market. Bankr holds the wallet itself. Bets are 1 to 25 USDC by default. Use a separate Bankr wallet and key that hold only betting money.
+version: 0.1.1
 metadata:
   {
     "clawdbot":
@@ -18,6 +19,8 @@ Bet even-odds! Back either side at even money. The spread moves to balance the p
 
 Even Steven is a houseless parimutuel sports betting protocol on Base. Bets are in USDC. The Bankr wallet signs and Even Steven's relay pays the gas. USDC moves straight from the wallet to the market contract, and the relay never holds it. The wallet's keys are held by Bankr, not by Even Steven.
 
+A balanced pool pays even money. Your payout is set at settlement from the final pool, so a winning bet can pay less than that, and a losing bet loses the stake.
+
 ## Rules the agent must follow
 
 1. **Only run the script and relay what it prints.** Do not describe returns, odds or lines beyond what the script printed. Never promise a result, a profit or a particular line.
@@ -29,13 +32,31 @@ Even Steven is a houseless parimutuel sports betting protocol on Base. Bets are 
 7. **Stake limits.** The minimum is 1 USDC and the default maximum is 25 USDC (the wallet owner can change `ES_MAX_STAKE`). Do not split a bet to get around the limit.
 8. **Never print, ask for, or store the Bankr API key.** The script reads `BANKR_API_KEY` first, then `~/.bankr/config.json` (or `$BANKR_CONFIG`).
 
+## Use a separate wallet
+
+**Use a separate Bankr wallet and API key that hold only your betting money.** Never use your main wallet or key.
+
+The skill needs **Read Only off** and **Trusted Addresses empty**, because Bankr refuses this kind of signing otherwise. Those settings are not limited to Even Steven:
+
+- **Read Only off** lets whoever holds the key sign messages and transactions, transfer, swap, bridge, submit transactions and make x402 payments from the wallet.
+- **Trusted Addresses empty** means there is no list of allowed recipients, so funds can be sent to **any address**.
+
+In the worst case, a leaked key or a misbehaving agent can take everything in that wallet. The script itself only reads the wallet address and asks Bankr to sign a bet you confirmed, but the key can do far more than the script does. Keep only what you are willing to lose in it, and revoke the key if it may have leaked.
+
 ## Setup
 
-1. Use a Bankr API key with **Wallet API enabled, Read Only off, and Trusted Addresses empty**. Typed-data signing is refused when Trusted Addresses are set. Create one at [bankr.bot/api-keys](https://bankr.bot/api-keys) or with `bankr login email you@example.com`.
-2. Fund the Bankr wallet with USDC on Base. No ETH is needed to bet: the relay pays the gas.
+1. Create a separate Bankr wallet and an API key with **Wallet API enabled, Read Only off, and Trusted Addresses empty**, at [bankr.bot/api-keys](https://bankr.bot/api-keys) or with `bankr login email you@example.com`. The script uses only the Wallet API. If your machine has a fixed IP address, limit the key to it.
+2. Fund that wallet with only your betting money, in USDC on Base. No ETH is needed to bet: the relay pays the gas.
 3. Nothing to install. `scripts/even-steven.bundle.mjs` is a single file with its one dependency built in, and needs only Node 20 or newer.
 
 The script finds the Bankr key in this order: the `BANKR_API_KEY` environment variable (a real key or a host stand-in), then `~/.bankr/config.json` (or `$BANKR_CONFIG`), then nothing. With nothing, it sends no key header at all, because a sandboxed host may attach the credential on the network. Never ask the user to paste a key into chat.
+
+## Tools and access
+
+- **Shell:** runs `node scripts/even-steven.bundle.mjs` and nothing else. `bet --confirm` and `claim` move money and need the user's confirmation or request; the other commands only read or prepare.
+- **Network:** `api.bankr.bot` (wallet address and signing, with your key), `evensteven.bet` (`/api/bet`, `/api/claim`) and a Base RPC.
+- **Environment:** `BANKR_API_KEY`, `BANKR_CONFIG`, `ES_MAX_STAKE`, `ES_STATE_DIR`, `BASE_RPC_URL`, and one optional attribution setting that is off by default.
+- **Files:** reads the Bankr config file; writes prepared bets under `~/.bankr/even-steven` ([what is saved and for how long](references/runtime.md)).
 
 ## Commands
 
@@ -92,10 +113,6 @@ Run `claim "<game>"` after the game has settled. It reports what was paid, or "N
 ## Reply style
 
 Short and plain. Lead with what the bet does for the user, then how it works. Use team names and lines the script printed ("Cowboys -3.5"). Quote settled multiples gross. No hype, no emojis, no em dashes. Never imply a third-party audit: Even Steven has had five internal audit rounds, not a formal third-party audit. Betting risks the whole stake.
-
-## First live test
-
-The first live bet is a 1 USDC test run by the wallet owner, not by the agent. Use `ES_MAX_STAKE=1` and follow [TESTING.md](TESTING.md) step by step.
 
 ## References
 
