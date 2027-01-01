@@ -20,8 +20,9 @@ their scripts. Items marked **unverified** are not stated in the docs and need a
 
 ## What the script writes
 
-Only the pending-bet store: `~/.bankr/even-steven/intents/<id>.json` (mode 0600, no key, no signature until signing) plus a
-short-lived `<id>.lock`. `ES_STATE_DIR` moves it. Nothing else is written, and the Bankr key is never written.
+Only the pending-bet store: `~/.bankr/even-steven/intents/<id>.json` (mode 0600, never the key) plus a
+short-lived `<id>.lock`. Signing adds the signed relay request (signature, salt, nonce) to that file; it is removed when the bet
+is placed, refused or abandoned, or by the first command run after it can no longer be resent. `ES_STATE_DIR` moves it. Nothing else is written, and the Bankr key is never written.
 
 ## Unverified, to test on a real agent
 

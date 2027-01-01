@@ -44,6 +44,10 @@ export const DEFAULT_MAX_STAKE = 25
 export const VALID_WINDOW = 600            // seconds the authorization stays valid
 export const INTENT_TTL = 300              // seconds a prepared bet can be confirmed
 export const SUBMIT_LOCK = 300             // the relay's duplicate lock after a submission
+export const RESEND_MARGIN = 40            // an authorization this close to validBefore is never resent, so it is not kept
+const FINISHED = new Set(['done', 'failed', 'abandoned'])
+// Bankr response bodies are printed on errors; never let a signature reach the screen or a transcript.
+const hideSignatures = (s) => String(s).replace(/0x[0-9a-fA-F]{128,}/g, '[signature]')
 export const MAGIC_1271 = '0x1626ba7e'
 export const CLAIM_SENTENCE = 'Claiming is gasless through POST /api/claim or the claim button, and depends on the relay being up. If the relay is down, claim directly with a little ETH.'
 
@@ -330,7 +334,9 @@ export function createCli(deps = {}) {
   }
   const marketBlurb = (m) => `${m.home} (home) vs ${m.away} (away)`
   const intentPath = (id) => path.join(stateDir, 'intents', `${id}.json`)
+  // The signed request (signature, salt, nonce) is kept only while it can still be resent.
   function saveIntent(i) {
+    if (FINISHED.has(i.state)) delete i.payload
     fs.mkdirSync(path.join(stateDir, 'intents'), { recursive: true, mode: 0o700 })
     fs.writeFileSync(intentPath(i.id), JSON.stringify(i, null, 2), { mode: 0o600 })
   }
@@ -338,6 +344,20 @@ export function createCli(deps = {}) {
     if (!/^[a-f0-9]{8}$/.test(id || '')) throw new UserError('That is not a valid intent id. Run bet --prepare first.')
     if (!fs.existsSync(intentPath(id))) throw new UserError('No prepared bet with that id. Run bet --prepare first; a bet cannot be confirmed without it.')
     return JSON.parse(fs.readFileSync(intentPath(id), 'utf8'))
+  }
+  /** Removes signed requests that can no longer be resent, and any left on finished bets by an earlier version. */
+  function dropStaleSignatures(t) {
+    let files
+    try { files = fs.readdirSync(path.join(stateDir, 'intents')) } catch { return }
+    const stale = (i) => i.payload && (FINISHED.has(i.state) || i.validBefore - t <= RESEND_MARGIN)
+    for (const f of files) {
+      const id = /^([a-f0-9]{8})\.json$/.exec(f)?.[1]
+      if (!id) continue
+      try {
+        if (!stale(loadIntent(id))) continue
+        withLock(id, () => { const i = loadIntent(id); if (stale(i)) { delete i.payload; saveIntent(i) } })
+      } catch { /* an unreadable record is left as it is and must not block a command */ }
+    }
   }
   async function factoryHasMarket(addr) {
     const gid = await pc.readContract({ address: factory, abi: FACTORY_ABI, functionName: 'gameIdByMarket', args: [addr] })
@@ -591,12 +611,12 @@ export function createCli(deps = {}) {
       if (sign.status === 403) {
         release(intent, 'pending')   // nothing was signed; the user can fix the key and confirm again before it expires
         out('Bankr refused to sign (HTTP 403). Body verbatim:')
-        out(sign.text)
+        out(hideSignatures(sign.text))
         out('This Bankr key restricts typed-data signing, for example because Trusted Addresses (allowed recipients) are set or the key is read-only. Even Steven bets need an EIP-712 signature. In bankr.bot/api-keys, use a key with Wallet API enabled, Read Only off, and no Trusted Addresses, then confirm again.')
         return 2
       }
       if (!sign.ok || !sign.json?.success || typeof sign.json.signature !== 'string') {
-        release(intent, 'failed'); out(`Bankr could not sign (HTTP ${sign.status}). Nothing was sent. Body:`); out(sign.text); return 1
+        release(intent, 'failed'); out(`Bankr could not sign (HTTP ${sign.status}). Nothing was sent. Body:`); out(hideSignatures(sign.text)); return 1
       }
       const { signature, signer } = sign.json
       if (!signer || !isAddress(signer) || getAddress(signer) !== getAddress(wallet)) { release(intent, 'failed'); out('Aborted: the signer Bankr returned is not your wallet. Nothing was sent.'); return 1 }
@@ -621,7 +641,7 @@ export function createCli(deps = {}) {
     const le = intent.lastError || {}
     const wallet = getAddress(intent.wallet), market = getAddress(intent.market)
     if (le.kind === 'retry') {
-      if (intent.validBefore - t <= 40) { intent.state = 'abandoned'; saveIntent(intent); out('The signed authorization is about to expire, so it cannot be resent. Nothing was placed. Run bet --prepare for a new bet.'); return 1 }
+      if (intent.validBefore - t <= RESEND_MARGIN) { intent.state = 'abandoned'; saveIntent(intent); out('The signed authorization is about to expire, so it cannot be resent. Nothing was placed. Run bet --prepare for a new bet.'); return 1 }
       return postBet(intent)
     }
     // status path: look at the chain first, never re-sign.
@@ -638,7 +658,7 @@ export function createCli(deps = {}) {
     }
     const sinceSubmit = t - (intent.lastSubmitAt || 0)
     if (sinceSubmit < SUBMIT_LOCK) { out(`No bet has landed yet. The relay holds this authorization for ${SUBMIT_LOCK - sinceSubmit} more seconds. Do not re-sign. Check again after that.`); return 1 }
-    if (intent.validBefore - t > 40 && (intent.attempts || 0) < 3) { out('No bet landed and the lock has passed, so the identical request is resent (no new signature).'); return postBet(intent) }
+    if (intent.validBefore - t > RESEND_MARGIN && (intent.attempts || 0) < 3) { out('No bet landed and the lock has passed, so the identical request is resent (no new signature).'); return postBet(intent) }
     intent.state = 'abandoned'; saveIntent(intent)
     out('No bet landed and the authorization has expired, so it can never be used. Nothing was spent. Run bet --prepare for a new bet.')
     return 1
@@ -688,6 +708,7 @@ export function createCli(deps = {}) {
   async function run(argv) {
     try {
       compact = argv.includes('--compact')
+      dropStaleSignatures(now())
       const [cmd, ...rest] = argv.filter((a) => a !== '--compact')
       if (cmd === 'markets') return await cmdMarkets(rest.includes('--all'))
       if (cmd === 'odds') {

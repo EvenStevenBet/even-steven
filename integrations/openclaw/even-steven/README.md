@@ -5,7 +5,7 @@ Bet on sports spreads on Base with USDC. Even Steven is a houseless parimutuel p
 ## What you need
 
 - Node 20 or newer. Nothing else to install: the script has its one dependency built in.
-- A Bankr API key with Wallet API on, Read Only off and Trusted Addresses empty, in `~/.bankr/config.json` or `BANKR_API_KEY`.
+- A **separate** Bankr wallet and API key that hold only your betting money, with Wallet API on, Read Only off and Trusted Addresses empty, in `~/.bankr/config.json` or `BANKR_API_KEY`. Those two settings let anyone holding the key move everything in that wallet to any address ([details](SKILL.md#use-a-separate-wallet)).
 - USDC on Base in the Bankr wallet. No ETH: the relay pays the gas.
 
 ## You approve every bet
@@ -23,7 +23,7 @@ The script itself reads markets, quotes and your bets directly from the chain.
 
 ## What it touches
 
-The Bankr key is sent only to `api.bankr.bot` and is never printed or written. The script calls `api.bankr.bot`, `evensteven.bet` and a Base RPC. It writes pending bets under `~/.bankr/even-steven/intents` (mode 0600).
+The Bankr key is sent only to `api.bankr.bot` and is never printed or written. The script calls `api.bankr.bot`, `evensteven.bet` and a Base RPC. It writes prepared bets under `~/.bankr/even-steven/intents` (mode 0600). A signature is saved only while a bet is unresolved ([what is saved and for how long](references/runtime.md)).
 
 Even Steven has had internal audit rounds, not a formal third-party audit.
 
