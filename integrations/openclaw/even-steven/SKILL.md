@@ -1,6 +1,6 @@
 ---
 name: even-steven
-description: Bet on sports spreads on Base with Even Steven, a houseless parimutuel protocol, and claim winnings. Use when the user wants to see open Even Steven games, check a line or pool, place a bet on a team's side of the spread, check their bets, or claim a payout. It is non-custodial because the user's Bankr wallet signs a USDC authorization, Even Steven's relay pays the gas, and USDC moves straight from the wallet to the market. Every bet needs the user's explicit confirmation. Bets are 1 to 25 USDC by default.
+description: Bet on sports spreads on Base with Even Steven, a houseless parimutuel protocol, and claim winnings. Use when the user wants to see open Even Steven games, check a line or pool, place a bet on a team's side of the spread, check their bets, or claim a payout. Even Steven never holds your USDC, because the Bankr wallet signs a USDC authorization, Even Steven's relay pays the gas, and USDC moves straight from the wallet to the market. Bankr holds the wallet itself. Every bet needs the user's explicit confirmation. Bets are 1 to 25 USDC by default.
 version: 0.1.0
 metadata:
   openclaw:
@@ -32,7 +32,9 @@ metadata:
 
 Bet even-odds! Back either side at even money. The spread moves to balance the pool, so $100 wins $100. Get in early and lock a better spread than the crowd gets later. Flat 2% of your bet. Nothing else. No overround, no margin in the odds, no house betting against you.
 
-Even Steven is a houseless parimutuel sports betting protocol on Base. Bets are in USDC. The Bankr wallet signs and Even Steven's relay pays the gas. USDC moves straight from the wallet to the market contract, and the relay never holds it.
+A balanced pool pays even money. Your payout is set at settlement from the final pool, so a winning bet can pay less than that, and a losing bet loses the stake.
+
+Even Steven is a houseless parimutuel sports betting protocol on Base. Bets are in USDC. The Bankr wallet signs and Even Steven's relay pays the gas. USDC moves straight from the wallet to the market contract, and the relay never holds it. The wallet's keys are held by Bankr, not by Even Steven.
 
 ## Human approval (read this first)
 
@@ -63,6 +65,12 @@ This skill moves the user's USDC. Placing a bet is a two-step flow, and the seco
 3. Nothing to install. `scripts/even-steven.bundle.mjs` is a single file with its one dependency built in, and needs only Node 20 or newer.
 
 The script finds the Bankr key in this order: the `BANKR_API_KEY` environment variable (a real key or a host stand-in), then `~/.bankr/config.json` (or `$BANKR_CONFIG`), then nothing. With nothing, it sends no key header at all, because a sandboxed host may attach the credential on the network. Never ask the user to paste a key into chat.
+
+## Data, betting and claiming
+
+The script reads markets, quotes and bet status directly from the chain, places bets through `POST https://evensteven.bet/api/bet` and claims through `POST https://evensteven.bet/api/claim`.
+
+Market data, bet quotes and bet status are also free over HTTP (`/api/feed`, `/api/bet/quote`, `/api/bet/status`). The one paid x402 endpoint, `/api/markets/agent` at 0.01 USDC per call, is not used by this skill.
 
 ## Commands
 

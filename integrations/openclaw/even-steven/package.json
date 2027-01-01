@@ -2,7 +2,7 @@
   "name": "even-steven-openclaw-skill",
   "private": true,
   "type": "module",
-  "description": "Even Steven skill for OpenClaw (ClawHub), drafted from the Bankr skill bundle. Not published.",
+  "description": "Even Steven skill for OpenClaw (ClawHub), built from the Bankr skill source.",
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "sync": "node scripts/sync-bundle.mjs",

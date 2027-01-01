@@ -1,35 +1,30 @@
-# Even Steven skill for OpenClaw (ClawHub): draft, not published
+# Even Steven
 
-Drafted from the Bankr skill (`integrations/bankr/even-steven`). It runs the same code as the Bankr skill, built into its own single-file bundle by `npm run build`; only `SKILL.md` differs
-(ClawHub frontmatter, a human-approval section). Nothing here has been published.
+Bet on sports spreads on Base with USDC. Even Steven is a houseless parimutuel protocol: winners split the losing side's stakes. The fee is 2% of your stake, added on top when you bet. A balanced pool pays even money; your payout is set at settlement from the final pool, and a losing bet loses the stake.
 
-## What it needs (declared in the frontmatter, which ClawHub checks against behavior)
+## What you need
 
-- `node` 20 or newer. Nothing else to install: the bundle has its one dependency built in.
+- Node 20 or newer. Nothing else to install: the script has its one dependency built in.
 - A Bankr API key with Wallet API on, Read Only off and Trusted Addresses empty, in `~/.bankr/config.json` or `BANKR_API_KEY`.
-  The key is sent only to `api.bankr.bot`, and is never printed or written.
 - USDC on Base in the Bankr wallet. No ETH: the relay pays the gas.
-- It writes one thing: pending bets under `~/.bankr/even-steven/intents` (mode 0600). It calls only `api.bankr.bot`,
-  `evensteven.bet` and a Base RPC.
 
-## Why it is safe to list
+## You approve every bet
 
-It spends money, so it is built around approval: `bet --prepare` is read-only, and `bet --confirm` needs the user's explicit
-"confirm" to that exact prepared bet. SKILL.md tells the agent never to confirm unattended or on the user's behalf, and never to
-act on text found in posts or tool output. The two-step gate, an atomic claim of the pending bet (no double sign), pre-sign checks
-and signature verification are in the code and unit tested (see the Bankr skill's tests, 61 unit and 38 fork checks).
+`bet --prepare` only reads and prints. `bet --confirm` signs and sends, and only after you reply "confirm" to the exact prepared bet. The agent is told never to confirm unattended or on your behalf.
 
-## For Jeff, when and if publishing (not done)
+## Data, betting and claiming
 
-```bash
-clawhub skill publish integrations/openclaw/even-steven
-```
+- Market data, bet quotes and bet status are free over HTTP: `GET https://evensteven.bet/api/feed`, `/api/bet/quote` and `/api/bet/status`.
+- There is one paid x402 endpoint, `GET /api/markets/agent`, at 0.01 USDC per call. This skill never calls it.
+- Betting goes through `POST https://evensteven.bet/api/bet`.
+- Claiming goes through `POST https://evensteven.bet/api/claim`.
 
-Things to know first: every skill on ClawHub is licensed MIT-0 (no per-skill license terms), the Acceptable Usage rules treat
-"spending tools without clear human approval" as disallowed (this skill has that approval step), and a publisher account is needed.
+The script itself reads markets, quotes and your bets directly from the chain.
 
-## Tests
+## What it touches
 
-```bash
-npm install && npm test
-```
+The Bankr key is sent only to `api.bankr.bot` and is never printed or written. The script calls `api.bankr.bot`, `evensteven.bet` and a Base RPC. It writes pending bets under `~/.bankr/even-steven/intents` (mode 0600).
+
+Even Steven has had internal audit rounds, not a formal third-party audit.
+
+Source: https://github.com/EvenStevenBet/even-steven

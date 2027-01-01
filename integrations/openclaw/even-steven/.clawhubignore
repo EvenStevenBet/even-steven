@@ -1,0 +1,6 @@
+# Development files: not part of the published skill.
+test/
+scripts/build-openclaw.mjs
+scripts/sync-bundle.mjs
+package.json
+package-lock.json
