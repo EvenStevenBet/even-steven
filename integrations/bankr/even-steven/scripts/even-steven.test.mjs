@@ -684,7 +684,7 @@ test('packaging: SKILL.md frontmatter parses as YAML in the same shape as bankr/
   const text = fs.readFileSync(fileURLToPath(new URL('../SKILL.md', import.meta.url)), 'utf8')
   assert.ok(text.startsWith('---\nname: even-steven\ndescription: '), 'first keys are name then description, like agenticbets')
   const fm = parseFrontmatter(text)
-  assert.deepEqual(Object.keys(fm), ['name', 'description', 'metadata'])
+  assert.deepEqual(Object.keys(fm), ['name', 'description', 'version', 'metadata'])
   assert.equal(fm.name, 'even-steven'); assert.equal(typeof fm.description, 'string'); assert.ok(fm.description.length > 80 && fm.description.length < 700)
   assert.deepEqual(Object.keys(fm.metadata), ['clawdbot'])
   assert.deepEqual(Object.keys(fm.metadata.clawdbot), ['emoji', 'homepage', 'requires'])
