@@ -18,7 +18,7 @@ For developers and agents. Back either side at even money, lock a better spread 
 - **Claiming.** Claiming is gasless through POST /api/claim or the claim button, and depends on the relay being up. If the relay is down, claim directly with a little ETH.
 - **Builder codes.** A builder code earns 30% of the 2% fee on every bet routed through it, paid weekly. To ask about a builder code, email evenstevenbet@gmail.com. Jeff approves each one. Details are under **Builder codes and refs** below.
 - **Markets.** Only the Even Steven owner or a whitelisted operator creates markets.
-- **Where to start.** Read-only market data and quotes: **HTTP Agent API (x402)**. Placing a bet: **Placing a bet via the relay (POST /api/bet)**. Collecting a payout: **Claiming via the relay (POST /api/claim)**.
+- **Where to start.** Market data, quotes and bet status, all free: **HTTP Agent API**. Placing a bet: **Placing a bet via the relay (POST /api/bet)**. Collecting a payout: **Claiming via the relay (POST /api/claim)**.
 
 ---
 
@@ -44,16 +44,28 @@ Claiming is gasless through POST /api/claim or the claim button, and depends on 
 
 ---
 
-## HTTP Agent API (x402)
+## HTTP Agent API
 
-For agents that would rather not run their own RPC client, Even Steven also exposes read-only
-market data over plain HTTP at `evensteven.bet`, monetized per-request via the
-[x402](https://x402.org) protocol (HTTP `402 Payment Required`). No API key, no account —
-pay per call in USDC on Base.
+Read-only market data over plain HTTP at `evensteven.bet`. No API key, no account, no payment:
+
+| Endpoint (free) | Cache | Purpose |
+|---|---|---|
+| `GET /api/feed` | up to 60 s | Open markets: teams, line, pools, close time, link |
+| `GET /api/bet/quote` | up to 60 s | Quote for a gameId/side/stake, including fee and total cost |
+| `GET /api/bet/status` | never | A bettor's positions on one market |
+
+Each is limited to 60 requests per minute per IP; over that the answer is `429` with `Retry-After`.
+Short text version: [`evensteven.bet/llms.txt`](https://evensteven.bet/llms.txt).
 
 **These endpoints are read/quote only.** Placing a bet over HTTP is a separate, free endpoint —
 see **Placing a bet via the relay (POST /api/bet)** below. Claiming is too — see
 **Claiming via the relay (POST /api/claim)** below.
+
+### The one paid endpoint (optional, x402)
+
+`GET /api/markets/agent` costs $0.01 per call in USDC on Base over
+[x402](https://x402.org) (HTTP `402 Payment Required`). It returns every open market in one
+on-chain snapshot with payouts for a 100 USDC reference stake. Nothing else needs payment.
 
 ### Payment flow
 
@@ -93,22 +105,16 @@ authorization described in the `402` response and never contacts a facilitator i
 x402 client that supports the `exact` scheme on Base (network `base`) works. The facilitator
 submits the transfer and pays its gas; you need USDC, not ETH.
 
-The three paid endpoints are listed in the x402 Bazaar (CDP discovery) under
-`payTo` `0x6cF0A0b5282409E24dC35e2c1834f9111315603B`, with input and output schemas.
+The paid endpoint is listed in the x402 Bazaar (CDP discovery) under
+`payTo` `0x6cF0A0b5282409E24dC35e2c1834f9111315603B`, with its output schema.
 
-### Endpoints
-
-| Endpoint | Price | Purpose |
-|---|---|---|
-| `GET /api/markets/agent` | $0.05 | Live on-chain snapshot of all open markets, enriched with EV for a 100 USDC reference stake on both sides |
-| `GET /api/bet/quote` | $0.01 | EV quote for a specific gameId/side/stake, including fee and total cost |
-| `GET /api/bet/status` | $0.01 | Bet positions for a given bettor address on a given market |
-
-`ev.home`/`ev.away` in both endpoints below are computed server-side with the seed-corrected
+`ev.home`/`ev.away` here and in the quote are computed server-side with the seed-corrected
 formula, reading each market's own `protocolSeedTotal` — they are accurate as returned, no
 client-side adjustment needed. They match `getMarketEV`/`simulatePayout` called directly on any
 current market (SportsbookMarket v1.10 or later); only v1.9 and earlier markets under-quote — see
 the note under **Pre-Bet Evaluation**.
+
+### Responses
 
 **`GET /api/markets/agent`** — no query params. Always fresh (no cache).
 
@@ -134,6 +140,7 @@ the note under **Pre-Bet Evaluation**.
   ],
   "relay": {
     "note": "Place bets via POST /api/bet — see AGENTS.md for the full relay guide.",
+    "feedEndpoint": "GET /api/feed",
     "quoteEndpoint": "GET /api/bet/quote",
     "statusEndpoint": "GET /api/bet/status",
     "claimEndpoint": "POST /api/claim"
@@ -164,6 +171,7 @@ of failing the whole response.
     "impliedVig": "200",
     "netProfitAtLiquidity": "..."
   },
+  "updatedAt": "2026-09-07T17:00:00.000Z",
   "note": "To place this bet, sign an EIP-3009 ReceiveWithAuthorization for totalCost (to = marketAddress) and POST it to /api/bet."
 }
 ```
@@ -171,8 +179,11 @@ of failing the whole response.
 `fee` and `totalCost` are computed at 200 bps. The market's own `FEE_PERCENT()` is authoritative
 — read it before signing.
 
+The line and pools behind a quote can be up to 60 seconds old (`updatedAt`). The line you get is
+`lockedZ` from `POST /api/bet`.
+
 Errors: `400` missing/invalid `gameId`/`side`/`stake` (stake must be ≥ 1 USDC), `404` no market
-for that `gameId`, `409` market found but not open for betting.
+for that `gameId`, `409` market found but not open for betting, `429` rate limited, `503` chain read failed.
 
 **`GET /api/bet/status?marketAddress=<address>&bettor=<address>`**
 
@@ -182,6 +193,7 @@ Both params required — reads `getBetsByAddress` / `getBet` directly (no log in
 {
   "marketAddress": "0x...",
   "bettor": "0x...",
+  "totalBets": 1,
   "bets": [
     {
       "betId": "0",
@@ -196,7 +208,10 @@ Both params required — reads `getBetsByAddress` / `getBet` directly (no log in
 }
 ```
 
-Errors: `400` if `marketAddress` or `bettor` is missing or not a valid address.
+`bets` holds the newest 100; `totalBets` is the full count.
+
+Errors: `400` if `marketAddress` or `bettor` is missing or not a valid address, `404` if the
+address is not a market, `429` rate limited, `503` chain read failed.
 
 ---
 
@@ -221,8 +236,8 @@ payout can only ever go to you.
 
 ### Step by step
 
-1. **Quote.** `GET /api/bet/quote?gameId=…&side=home|away&stake=<decimal USDC>` ($0.01 over
-   x402, see above) returns `marketAddress`, `greaterThan`, `stake` in base units, `fee` and
+1. **Quote.** `GET /api/bet/quote?gameId=…&side=home|away&stake=<decimal USDC>` (free,
+   see above) returns `marketAddress`, `greaterThan`, `stake` in base units, `fee` and
    `totalCost`. `totalCost` is the `value` you sign. The quote computes the fee at 200 bps;
    `FEE_PERCENT()` on the market is authoritative, so read it before signing, as the example
    below does.
