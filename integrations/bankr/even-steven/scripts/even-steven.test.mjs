@@ -400,6 +400,39 @@ test('every relay error in AGENTS.md maps to a one-line explanation and an actio
   assert.equal(explainBetError(429, { error: 'RateLimited', retryAfterSeconds: 7 }).wait, 7)
 })
 
+// ---- what stays on disk ----
+const record = (s, id) => JSON.parse(fs.readFileSync(path.join(s.dir, 'state', 'intents', id + '.json'), 'utf8'))
+const onDisk = (s, id) => fs.readFileSync(path.join(s.dir, 'state', 'intents', id + '.json'), 'utf8')
+test('a placed or refused bet keeps no signature, salt or nonce on disk', async () => {
+  T = 1_800_000_000
+  for (const reply of [null, { status: 409, body: { error: 'BettingIsClosed' } }]) {
+    const s = setup(); const id = await prepared(s)
+    if (reply) s.state.relayQueue.push(reply)
+    await s.cli.run(['bet', '--confirm', id])
+    const sent = betCalls(s.calls)[0].body
+    assert.equal(record(s, id).payload, undefined)
+    for (const v of [sent.signature, sent.salt, sent.nonce]) assert.ok(!onDisk(s, id).includes(v))
+  }
+})
+test('an unresolved bet keeps the signed request only while it can be resent; any later command removes it', async () => {
+  T = 1_800_000_000; const s = setup(); const id = await prepared(s)
+  s.state.relayQueue.push({ status: 502, body: { error: 'SubmissionFailed' } })
+  await s.cli.run(['bet', '--confirm', id])
+  const { signature } = record(s, id).payload
+  T += 559; await s.cli.run(['markets']); assert.equal(record(s, id).payload.signature, signature)
+  T += 1; await s.cli.run(['markets']); assert.equal(record(s, id).payload, undefined)
+  assert.ok(!onDisk(s, id).includes(signature))
+  assert.equal(await s.cli.run(['bet', '--confirm', id]), 1); assert.match(txt(s.cli), /can never be used/)
+  assert.equal(signCalls(s.calls).length, 1); assert.equal(betCalls(s.calls).length, 1); T = 1_800_000_000
+})
+test('a signature left on a finished record by an earlier version is removed', async () => {
+  const s = setup(); const id = await prepared(s)
+  const p = path.join(s.dir, 'state', 'intents', id + '.json')
+  fs.writeFileSync(p, JSON.stringify({ ...record(s, id), state: 'done', payload: { signature: '0x' + 'cc'.repeat(65) } }))
+  await s.cli.run(['markets'])
+  assert.equal(record(s, id).payload, undefined)
+})
+
 // ---- status and claim ----
 test('status: reads the wallet\'s bets on a market from the chain (free) and prints locked lines', async () => {
   const s = setup(); s.w.bets[MK2.toLowerCase()] = [{ bettor: wallet.address, stake: 10_000_000n, greaterThan: false, lockedZ: -35000n, claimed: false }]

@@ -19220,6 +19220,9 @@ var DEFAULT_MAX_STAKE = 25;
 var VALID_WINDOW = 600;
 var INTENT_TTL = 300;
 var SUBMIT_LOCK = 300;
+var RESEND_MARGIN = 40;
+var FINISHED = /* @__PURE__ */ new Set(["done", "failed", "abandoned"]);
+var hideSignatures = (s) => String(s).replace(/0x[0-9a-fA-F]{128,}/g, "[signature]");
 var MAGIC_1271 = "0x1626ba7e";
 var CLAIM_SENTENCE = "Claiming is gasless through POST /api/claim or the claim button, and depends on the relay being up. If the relay is down, claim directly with a little ETH.";
 var FACTORY_ABI = parseAbi([
@@ -19520,6 +19523,7 @@ function createCli(deps = {}) {
   const marketBlurb = (m) => `${m.home} (home) vs ${m.away} (away)`;
   const intentPath = (id) => path.join(stateDir, "intents", `${id}.json`);
   function saveIntent(i) {
+    if (FINISHED.has(i.state)) delete i.payload;
     fs.mkdirSync(path.join(stateDir, "intents"), { recursive: true, mode: 448 });
     fs.writeFileSync(intentPath(i.id), JSON.stringify(i, null, 2), { mode: 384 });
   }
@@ -19527,6 +19531,30 @@ function createCli(deps = {}) {
     if (!/^[a-f0-9]{8}$/.test(id || "")) throw new UserError("That is not a valid intent id. Run bet --prepare first.");
     if (!fs.existsSync(intentPath(id))) throw new UserError("No prepared bet with that id. Run bet --prepare first; a bet cannot be confirmed without it.");
     return JSON.parse(fs.readFileSync(intentPath(id), "utf8"));
+  }
+  function dropStaleSignatures(t) {
+    let files;
+    try {
+      files = fs.readdirSync(path.join(stateDir, "intents"));
+    } catch {
+      return;
+    }
+    const stale = (i) => i.payload && (FINISHED.has(i.state) || i.validBefore - t <= RESEND_MARGIN);
+    for (const f of files) {
+      const id = /^([a-f0-9]{8})\.json$/.exec(f)?.[1];
+      if (!id) continue;
+      try {
+        if (!stale(loadIntent(id))) continue;
+        withLock(id, () => {
+          const i = loadIntent(id);
+          if (stale(i)) {
+            delete i.payload;
+            saveIntent(i);
+          }
+        });
+      } catch {
+      }
+    }
   }
   async function factoryHasMarket(addr) {
     const gid = await pc.readContract({ address: factory, abi: FACTORY_ABI, functionName: "gameIdByMarket", args: [addr] });
@@ -19867,14 +19895,14 @@ USDC on Base: ${usd(bal)}`);
       if (sign.status === 403) {
         release(intent, "pending");
         out("Bankr refused to sign (HTTP 403). Body verbatim:");
-        out(sign.text);
+        out(hideSignatures(sign.text));
         out("This Bankr key restricts typed-data signing, for example because Trusted Addresses (allowed recipients) are set or the key is read-only. Even Steven bets need an EIP-712 signature. In bankr.bot/api-keys, use a key with Wallet API enabled, Read Only off, and no Trusted Addresses, then confirm again.");
         return 2;
       }
       if (!sign.ok || !sign.json?.success || typeof sign.json.signature !== "string") {
         release(intent, "failed");
         out(`Bankr could not sign (HTTP ${sign.status}). Nothing was sent. Body:`);
-        out(sign.text);
+        out(hideSignatures(sign.text));
         return 1;
       }
       const { signature, signer } = sign.json;
@@ -19913,7 +19941,7 @@ USDC on Base: ${usd(bal)}`);
     const le = intent.lastError || {};
     const wallet = getAddress(intent.wallet), market = getAddress(intent.market);
     if (le.kind === "retry") {
-      if (intent.validBefore - t <= 40) {
+      if (intent.validBefore - t <= RESEND_MARGIN) {
         intent.state = "abandoned";
         saveIntent(intent);
         out("The signed authorization is about to expire, so it cannot be resent. Nothing was placed. Run bet --prepare for a new bet.");
@@ -19938,7 +19966,7 @@ USDC on Base: ${usd(bal)}`);
       out(`No bet has landed yet. The relay holds this authorization for ${SUBMIT_LOCK - sinceSubmit} more seconds. Do not re-sign. Check again after that.`);
       return 1;
     }
-    if (intent.validBefore - t > 40 && (intent.attempts || 0) < 3) {
+    if (intent.validBefore - t > RESEND_MARGIN && (intent.attempts || 0) < 3) {
       out("No bet landed and the lock has passed, so the identical request is resent (no new signature).");
       return postBet(intent);
     }
@@ -19998,6 +20026,7 @@ USDC on Base: ${usd(bal)}`);
   async function run(argv) {
     try {
       compact = argv.includes("--compact");
+      dropStaleSignatures(now());
       const [cmd, ...rest] = argv.filter((a) => a !== "--compact");
       if (cmd === "markets") return await cmdMarkets(rest.includes("--all"));
       if (cmd === "odds") {
@@ -20057,6 +20086,7 @@ export {
   INTENT_TTL,
   MAGIC_1271,
   MIN_STAKE,
+  RESEND_MARGIN,
   RWA_TYPES,
   SUBMIT_LOCK,
   USDC,

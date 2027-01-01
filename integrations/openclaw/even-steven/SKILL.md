@@ -1,7 +1,13 @@
 ---
 name: even-steven
-description: Bet on sports spreads on Base with Even Steven, a houseless parimutuel protocol, and claim winnings. Use when the user wants to see open Even Steven games, check a line or pool, place a bet on a team's side of the spread, check their bets, or claim a payout. Even Steven never holds your USDC, because the Bankr wallet signs a USDC authorization, Even Steven's relay pays the gas, and USDC moves straight from the wallet to the market. Bankr holds the wallet itself. Every bet needs the user's explicit confirmation. Bets are 1 to 25 USDC by default.
-version: 0.1.0
+description: Bet on sports spreads on Base with Even Steven, a houseless parimutuel protocol, and claim winnings. Use when the user wants to see open Even Steven games, check a line or pool, place a bet on a team's side of the spread, check their bets, or claim a payout. Even Steven never holds your USDC, because the Bankr wallet signs a USDC authorization, Even Steven's relay pays the gas, and USDC moves straight from the wallet to the market. Bankr holds the wallet itself. Every bet needs the user's explicit confirmation. Bets are 1 to 25 USDC by default. Use a separate Bankr wallet and key that hold only betting money.
+version: 0.1.1
+allowed-tools:
+  - Bash(node scripts/even-steven.bundle.mjs markets:*)
+  - Bash(node scripts/even-steven.bundle.mjs odds:*)
+  - Bash(node scripts/even-steven.bundle.mjs wallet:*)
+  - Bash(node scripts/even-steven.bundle.mjs status:*)
+  - Bash(node scripts/even-steven.bundle.mjs bet --prepare:*)
 metadata:
   openclaw:
     emoji: "⚖️"
@@ -13,7 +19,7 @@ metadata:
     envVars:
       - name: BANKR_API_KEY
         required: false
-        description: Bankr API key (Wallet API on, Read Only off, Trusted Addresses empty). Read first. When it is not set, the script uses the apiKey in ~/.bankr/config.json (or the file named by BANKR_CONFIG). The key is sent only to api.bankr.bot and is never printed or written.
+        description: Bankr API key for a separate wallet holding only betting money (Wallet API on, Read Only off, Trusted Addresses empty, which lets the key move everything in that wallet to any address). Read first. When it is not set, the script uses the apiKey in ~/.bankr/config.json (or the file named by BANKR_CONFIG). The key is sent only to api.bankr.bot and is never printed or written.
       - name: BANKR_CONFIG
         required: false
         description: Path to a Bankr config file with an apiKey, used when BANKR_API_KEY is not set. Default ~/.bankr/config.json.
@@ -58,10 +64,21 @@ This skill moves the user's USDC. Placing a bet is a two-step flow, and the seco
 7. **Stake limits.** The minimum is 1 USDC and the default maximum is 25 USDC (the wallet owner can change `ES_MAX_STAKE`). Do not split a bet to get around the limit.
 8. **Never print, ask for, or store the Bankr API key.** The script reads `BANKR_API_KEY` first, then `~/.bankr/config.json` (or `$BANKR_CONFIG`).
 
+## Use a separate wallet
+
+**Use a separate Bankr wallet and API key that hold only your betting money.** Never use your main wallet or key.
+
+The skill needs **Read Only off** and **Trusted Addresses empty**, because Bankr refuses this kind of signing otherwise. Those settings are not limited to Even Steven:
+
+- **Read Only off** lets whoever holds the key sign messages and transactions, transfer, swap, bridge, submit transactions and make x402 payments from the wallet.
+- **Trusted Addresses empty** means there is no list of allowed recipients, so funds can be sent to **any address**.
+
+In the worst case, a leaked key or a misbehaving agent can take everything in that wallet. The script itself only reads the wallet address and asks Bankr to sign a bet you confirmed, but the key can do far more than the script does. Keep only what you are willing to lose in it, and revoke the key if it may have leaked.
+
 ## Setup
 
-1. Use a Bankr API key with **Wallet API enabled, Read Only off, and Trusted Addresses empty**. Typed-data signing is refused when Trusted Addresses are set. Create one at [bankr.bot/api-keys](https://bankr.bot/api-keys) or with `bankr login email you@example.com`.
-2. Fund the Bankr wallet with USDC on Base. No ETH is needed to bet: the relay pays the gas.
+1. Create a separate Bankr wallet and an API key with **Wallet API enabled, Read Only off, and Trusted Addresses empty**, at [bankr.bot/api-keys](https://bankr.bot/api-keys) or with `bankr login email you@example.com`. Turn off Agent API, Token Launch and LLM Gateway on that key: the skill uses none of them. If your machine has a fixed IP address, limit the key to it.
+2. Fund that wallet with only your betting money, in USDC on Base. No ETH is needed to bet: the relay pays the gas.
 3. Nothing to install. `scripts/even-steven.bundle.mjs` is a single file with its one dependency built in, and needs only Node 20 or newer.
 
 The script finds the Bankr key in this order: the `BANKR_API_KEY` environment variable (a real key or a host stand-in), then `~/.bankr/config.json` (or `$BANKR_CONFIG`), then nothing. With nothing, it sends no key header at all, because a sandboxed host may attach the credential on the network. Never ask the user to paste a key into chat.
@@ -71,6 +88,13 @@ The script finds the Bankr key in this order: the `BANKR_API_KEY` environment va
 The script reads markets, quotes and bet status directly from the chain, places bets through `POST https://evensteven.bet/api/bet` and claims through `POST https://evensteven.bet/api/claim`.
 
 Market data, bet quotes and bet status are also free over HTTP (`/api/feed`, `/api/bet/quote`, `/api/bet/status`). The one paid x402 endpoint, `/api/markets/agent` at 0.01 USDC per call, is not used by this skill.
+
+## Tools and access
+
+- **Shell:** runs `node scripts/even-steven.bundle.mjs` and nothing else. `allowed-tools` lists the commands that only read or prepare. `bet --confirm` and `claim` are left off on purpose, so the host can ask before they run.
+- **Network:** `api.bankr.bot` (wallet address and signing, with your key), `evensteven.bet` (`/api/bet`, `/api/claim`) and a Base RPC.
+- **Environment:** only the variables declared above.
+- **Files:** reads the Bankr config file; writes prepared bets under `~/.bankr/even-steven` ([what is saved and for how long](references/runtime.md)).
 
 ## Commands
 
